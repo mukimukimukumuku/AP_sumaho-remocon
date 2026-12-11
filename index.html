@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>スマホリモコン v0.1</title>
+<meta name="claude:search" content="使わなくなった自分のスマホを、別のスマホやパソコンから操作する試作のページです。古いスマホ側で受付を始めると、操作側からカメラ映像を見る、写真を撮る、今いる場所を地図で見る、音つきで録画して保存する、の4つができます。古いスマホの画面には、見られている間と録画している間ずっと赤い表示が出ます。">
+<style>
+/* VOICE: 落ち着いた道具。結論のボタンが先、説明は最小
+   IDEA: テレビのリモコンと、収録中の赤ランプ
+   PICTURE: 大きな状態表示（受付中・カメラ送信中）と映像の枠
+   COLOUR and TYPE: 濃い紺の地に白、録画を示す赤1色。Noto Sans JP 系
+   LAYOUT: 1列。上に状態、中央に映像、下にボタン3つ */
+:root{color-scheme:light dark;--bg:light-dark(#f4f6f8,#0e1720);--card:light-dark(#ffffff,#16222e);--ink:light-dark(#0e1720,#eef3f7);--mut:light-dark(#55626e,#9fb0bf);--line:light-dark(#d6dde3,#2a3947);--acc:light-dark(#0b5cad,#7db8f0);--rec:#d7263d}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 "Noto Sans JP","Hiragino Sans","Yu Gothic",system-ui,sans-serif;overflow-x:clip}
+main{max-width:560px;margin:0 auto;padding:16px 16px 40px}
+h1{font-size:24px;line-height:1.2;margin:8px 0 4px}
+.sub{color:var(--mut);font-size:14px;margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:12px 0}
+button,.btn{display:block;width:100%;min-height:52px;border:0;border-radius:12px;font:inherit;font-weight:700;font-size:17px;cursor:pointer;margin:10px 0;padding:10px 14px;text-align:center;text-decoration:none}
+.pri{background:var(--acc);color:#fff}
+.sec{background:transparent;color:var(--ink);border:2px solid var(--line)}
+.stop{background:var(--rec);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+button:focus-visible,input:focus-visible,a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+label{display:block;font-weight:700;margin:12px 0 4px}
+input{width:100%;font:inherit;font-size:20px;letter-spacing:.12em;padding:10px 12px;border-radius:10px;border:2px solid var(--line);background:var(--bg);color:var(--ink);text-transform:uppercase}
+.code{font-size:30px;font-weight:800;letter-spacing:.14em;font-variant-numeric:tabular-nums;word-break:break-all}
+.state{font-size:20px;font-weight:800;margin:0}
+.rec{background:var(--rec);color:#fff;border-radius:14px;padding:16px;margin:12px 0;font-weight:800;font-size:20px;display:none}
+.rec.on{display:block;animation:blink 1.6s ease-in-out infinite}
+body.live{box-shadow:inset 0 0 0 8px var(--rec)}
+@keyframes blink{50%{opacity:.75}}
+@media (prefers-reduced-motion:reduce){.rec.on{animation:none}}
+video,img.shot{width:100%;border-radius:12px;background:#000;display:block}
+.log{font-size:14px;color:var(--mut);margin:0;padding-left:1.2em}
+.row{display:flex;gap:10px;flex-wrap:wrap}.row>*{flex:1 1 150px}
+.hide{display:none!important}
+.err{color:var(--rec);font-weight:700}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<main>
+  <h1>スマホリモコン v0.1</h1>
+  <p class="sub">自分のスマホだけに使う試作です（録画つき）。</p>
+
+  <!-- 最初の画面 -->
+  <section id="home">
+    <div class="card">
+      <button class="pri" id="goDevice">この携帯を「見られる側」にする</button>
+      <p class="sub">使わなくなった携帯で押します。</p>
+      <button class="sec" id="goRemote">操作する</button>
+      <p class="sub">いつもの携帯やパソコンで押します。</p>
+    </div>
+  </section>
+
+  <!-- 見られる側（古い携帯） -->
+  <section id="device" class="hide">
+    <div id="recBanner" class="rec" role="status">● カメラを送っています</div>
+    <div class="card">
+      <p class="state" id="devState">まだ受付していません</p>
+      <div id="devCodes" class="hide">
+        <label>部屋番号</label><div class="code" id="devRoom"></div>
+        <label>合言葉</label><div class="code" id="devPass"></div>
+        <p class="sub">操作する側で、この2つを入れます。</p>
+      </div>
+      <button class="pri" id="devStart">受付を始める</button>
+      <button class="stop hide" id="devStop">すべて止める</button>
+      <button class="sec hide" id="devNew">部屋番号と合言葉を作り直す</button>
+    </div>
+    <video id="devVideo" class="hide" muted playsinline autoplay></video>
+    <div class="card"><ol class="log" id="devLog"></ol></div>
+  </section>
+
+  <!-- 操作する側 -->
+  <section id="remote" class="hide">
+    <div class="card" id="remLogin">
+      <label for="inRoom">部屋番号</label><input id="inRoom" autocomplete="off" maxlength="8" inputmode="text">
+      <label for="inPass">合言葉</label><input id="inPass" autocomplete="off" maxlength="8" inputmode="text">
+      <button class="pri" id="remConnect">つなぐ</button>
+      <p class="err" id="remErr"></p>
+    </div>
+    <div id="remPanel" class="hide">
+      <div class="card"><p class="state" id="remState">つながりました</p></div>
+      <video id="remVideo" class="hide" playsinline autoplay muted></video>
+      <img id="remShot" class="shot hide" alt="撮った写真">
+      <a id="remSave" class="btn sec hide" download="photo.jpg">写真を保存する</a>
+      <div class="card hide" id="remLoc"></div>
+      <button class="pri" id="btnCam">カメラを見る</button>
+      <button class="stop hide" id="btnRec">録画開始</button>
+      <div class="row">
+        <button class="sec" id="btnPhoto">写真を撮る</button>
+        <button class="sec" id="btnLoc">今いる場所</button>
+      </div>
+      <button class="sec" id="remBye">切る</button>
+    </div>
+    <div class="card hide" id="remClipBox">
+      <p class="state" id="remClipInfo"></p>
+      <video id="remClip" controls playsinline></video>
+      <a id="remClipSave" class="btn pri" download="sumaho.webm">動画を保存する</a>
+      <p class="sub">動画はこの携帯にだけ保存されます。古い携帯には残りません。</p>
+    </div>
+  </section>
+</main>
+
+<script src="peerjs.min.js"></script>
+<script id="core">
+/* 画面に依存しない部分。テストでもこのまま読み込みます */
+var RC = (function(){
+  var ABC = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  var PREFIX = 'sumaho-remocon-v0-';
+  function randCode(n){
+    var a = new Uint32Array(n); crypto.getRandomValues(a);
+    var s = ''; for (var i=0;i<n;i++) s += ABC[a[i] % ABC.length]; return s;
+  }
+  function norm(s){ return String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,''); }
+  function peerId(room){ return PREFIX + norm(room).toLowerCase(); }
+  function hex(buf){ return Array.from(new Uint8Array(buf)).map(function(b){return b.toString(16).padStart(2,'0');}).join(''); }
+  async function mac(pass, nonce){
+    var enc = new TextEncoder();
+    var key = await crypto.subtle.importKey('raw', enc.encode(norm(pass)), {name:'HMAC',hash:'SHA-256'}, false, ['sign']);
+    return hex(await crypto.subtle.sign('HMAC', key, enc.encode(nonce)));
+  }
+  function same(a,b){ if (typeof a!=='string'||typeof b!=='string'||a.length!==b.length) return false; var d=0; for (var i=0;i<a.length;i++) d |= a.charCodeAt(i)^b.charCodeAt(i); return d===0; }
+  function mapsUrl(lat,lng){ return 'https://www.google.com/maps/search/?api=1&query=' + Number(lat).toFixed(6) + ',' + Number(lng).toFixed(6); }
+  function stamp(t){ var d=new Date(t), p=function(n){return String(n).padStart(2,'0');}; return d.getFullYear()+p(d.getMonth()+1)+p(d.getDate())+'_'+p(d.getHours())+p(d.getMinutes())+p(d.getSeconds()); }
+  function mmss(ms){ var s=Math.max(0,Math.floor(ms/1000)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
+  /* 録画の形式：Androidのchromeはwebm、iPhoneのSafariはmp4 */
+  function pickType(isOk){ var c=['video/webm;codecs=vp8,opus','video/webm','video/mp4']; for (var i=0;i<c.length;i++){ if (isOk(c[i])) return c[i]; } return ''; }
+  function hhmm(t){ var d=new Date(t); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
+  /* 合言葉の間違いが続いたら、しばらく受け付けない */
+  function Guard(max, lockMs){
+    this.max = max; this.lockMs = lockMs; this.fails = 0; this.until = 0;
+  }
+  Guard.prototype.locked = function(now){ return now < this.until; };
+  Guard.prototype.fail = function(now){ this.fails++; if (this.fails >= this.max){ this.until = now + this.lockMs; this.fails = 0; } };
+  Guard.prototype.ok = function(){ this.fails = 0; };
+  return {randCode:randCode, norm:norm, peerId:peerId, mac:mac, same:same, mapsUrl:mapsUrl, hhmm:hhmm, stamp:stamp, mmss:mmss, pickType:pickType, Guard:Guard};
+})();
+</script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const show = (el, on) => el.classList.toggle('hide', !on);
+const store = {
+  get(k){ try { return localStorage.getItem(k); } catch(e){ return null; } },
+  set(k,v){ try { localStorage.setItem(k,v); } catch(e){} }
+};
+const IDLE_MS = 10 * 60 * 1000;   // 10分なにもなければ切る
+const REC_MAX_MS = 10 * 60 * 1000; // 録画は最長10分
+
+function route(){
+  const h = location.hash;
+  show($('home'), h !== '#device' && h !== '#remote');
+  show($('device'), h === '#device');
+  show($('remote'), h === '#remote');
+}
+$('goDevice').addEventListener('click', () => { location.hash = 'device'; route(); });
+$('goRemote').addEventListener('click', () => { location.hash = 'remote'; route(); });
+window.addEventListener('hashchange', route);
+route();
+
+/* ---------- 見られる側 ---------- */
+const dev = { peer:null, conn:null, authed:false, nonce:'', stream:null, call:null, guard:new RC.Guard(5, 10*60*1000), idle:null, lock:null, mic:null, rec:false, recTimer:null };
+
+function devLog(text){
+  const li = document.createElement('li');
+  li.textContent = RC.hhmm(Date.now()) + ' ' + text;
+  $('devLog').prepend(li);
+}
+function devCodes(fresh){
+  let room = store.get('rc_room'), pass = store.get('rc_pass');
+  if (fresh || !room || !pass){ room = RC.randCode(8); pass = RC.randCode(6); store.set('rc_room', room); store.set('rc_pass', pass); }
+  $('devRoom').textContent = room; $('devPass').textContent = pass;
+  return { room, pass };
+}
+function setLive(on){
+  document.body.classList.toggle('live', on);
+  $('recBanner').classList.toggle('on', on);
+  $('recBanner').textContent = dev.rec ? '● 録画・録音されています' : '● カメラを送っています';
+  document.title = !on ? 'スマホリモコン v0.1' : (dev.rec ? '● 録画中 スマホリモコン' : '● 送信中 スマホリモコン');
+}
+/* マイクは録画している間だけ開く */
+function micStop(reason){
+  clearTimeout(dev.recTimer); dev.recTimer = null;
+  const was = dev.rec;
+  if (dev.mic){ dev.mic.getTracks().forEach(t => t.stop()); dev.mic = null; }
+  dev.rec = false;
+  if (was && reason) devLog(reason);
+  return was;
+}
+async function camOpen(){
+  if (dev.stream) return dev.stream;
+  dev.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment', width:{ideal:1280}, height:{ideal:720} }, audio:false });
+  const v = $('devVideo'); v.srcObject = dev.stream; show(v, true);
+  try { await v.play(); } catch(e){}
+  setLive(true);
+  return dev.stream;
+}
+function camClose(){
+  micStop('録画・録音を止めました');
+  if (dev.call){ try { dev.call.close(); } catch(e){} dev.call = null; }
+  if (dev.stream){ dev.stream.getTracks().forEach(t => t.stop()); dev.stream = null; }
+  const v = $('devVideo'); v.srcObject = null; show(v, false);
+  setLive(false);
+}
+function touch(){
+  clearTimeout(dev.idle);
+  dev.idle = setTimeout(() => { devLog('10分なにもなかったので切りました'); dropConn(); }, IDLE_MS);
+}
+function dropConn(){
+  camClose();
+  if (dev.conn){ try { dev.conn.close(); } catch(e){} }
+  dev.conn = null; dev.authed = false;
+  if (dev.peer) $('devState').textContent = '受付中（まだ誰もつないでいません）';
+}
+async function wake(){
+  try { if (navigator.wakeLock) dev.lock = await navigator.wakeLock.request('screen'); } catch(e){}
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && dev.peer) wake();
+  if (document.visibilityState === 'hidden' && dev.stream){ devLog('画面が隠れたのでカメラを止めました'); camClose(); }
+});
+
+async function devStart(){
+  $('devStart').disabled = true;
+  $('devState').textContent = 'カメラ・マイク・位置の許可を確かめています';
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video:true, audio:true });
+    s.getTracks().forEach(t => t.stop());
+  } catch(e){
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video:true, audio:false });
+      s.getTracks().forEach(t => t.stop());
+      devLog('マイクは許可されていません（録画は使えません）');
+    } catch(e2){
+      $('devState').textContent = 'カメラが許可されませんでした。ブラウザの設定でカメラを許可してください';
+      $('devStart').disabled = false; return;
+    }
+  }
+  await new Promise(res => navigator.geolocation.getCurrentPosition(() => res(), () => { devLog('位置は許可されていません（カメラだけ使えます）'); res(); }, { timeout:15000 }));
+  const { room } = devCodes(false);
+  show($('devCodes'), true);
+  dev.peer = new Peer(RC.peerId(room));
+  dev.peer.on('open', () => {
+    $('devState').textContent = '受付中（まだ誰もつないでいません）';
+    show($('devStart'), false); show($('devStop'), true); show($('devNew'), false);
+    devLog('受付を始めました'); wake();
+  });
+  dev.peer.on('error', e => {
+    if (e.type === 'unavailable-id') $('devState').textContent = 'この部屋番号は使われています。作り直してください';
+    else $('devState').textContent = 'つながりません（' + e.type + '）';
+    show($('devNew'), true); $('devStart').disabled = false;
+  });
+  dev.peer.on('connection', conn => onConn(conn));
+}
+function onConn(conn){
+  if (dev.conn || dev.guard.locked(Date.now())){ conn.on('open', () => { conn.send({ t:'busy' }); setTimeout(() => conn.close(), 500); }); return; }
+  dev.conn = conn; dev.authed = false;
+  dev.nonce = RC.randCode(16) + Date.now();
+  conn.on('open', () => conn.send({ t:'hello', nonce: dev.nonce }));
+  conn.on('data', d => onData(conn, d));
+  conn.on('close', () => { if (dev.conn === conn){ devLog('操作する側が切りました'); dropConn(); } });
+}
+async function onData(conn, d){
+  if (!d || typeof d.t !== 'string') return;
+  if (!dev.authed){
+    if (d.t !== 'auth') return;
+    const want = await RC.mac(store.get('rc_pass'), dev.nonce);
+    if (RC.same(want, d.mac)){
+      dev.guard.ok(); dev.authed = true;
+      conn.send({ t:'ok' }); touch();
+      $('devState').textContent = '操作されています（1台）';
+      devLog('合言葉の合った相手がつなぎました');
+    } else {
+      dev.guard.fail(Date.now());
+      devLog('合言葉が違う相手を断りました');
+      conn.send({ t:'ng' }); setTimeout(() => { conn.close(); }, 300);
+      dev.conn = null;
+    }
+    return;
+  }
+  touch();
+  if (d.t === 'cam_on'){
+    try {
+      const s = await camOpen();
+      if (dev.call) dev.call.close();
+      dev.call = dev.peer.call(conn.peer, s);
+      devLog('カメラの映像を送り始めました');
+    } catch(e){ conn.send({ t:'err', msg:'カメラを開けませんでした' }); }
+  } else if (d.t === 'rec_start'){
+    if (!dev.stream){ conn.send({ t:'rec_ng', msg:'カメラを見ている間だけ録画できます' }); return; }
+    if (dev.rec){ conn.send({ t:'rec_on' }); return; }
+    try {
+      dev.mic = await navigator.mediaDevices.getUserMedia({ audio:true, video:false });
+    } catch(e){
+      conn.send({ t:'rec_ng', msg:'古い携帯でマイクが許可されていません' }); devLog('マイクが使えず、録画を断りました'); return;
+    }
+    if (!dev.stream){ micStop(); conn.send({ t:'rec_ng', msg:'カメラが止まったため録画できません' }); return; }
+    dev.rec = true; setLive(true);
+    const both = new MediaStream([...dev.stream.getVideoTracks(), ...dev.mic.getAudioTracks()]);
+    const old = dev.call;
+    dev.call = dev.peer.call(conn.peer, both);   // 新しい呼び出しを先に張り、古いほうを閉じる
+    if (old){ try { old.close(); } catch(e){} }
+    dev.recTimer = setTimeout(() => { micStop('10分たったので録画・録音を止めました'); setLive(!!dev.stream); if (dev.conn) dev.conn.send({ t:'rec_off' }); }, REC_MAX_MS + 30000);
+    conn.send({ t:'rec_on' });
+    devLog('録画・録音を始めました（操作する側に保存されます）');
+  } else if (d.t === 'rec_stop'){
+    if (micStop('録画・録音を止めました')) setLive(!!dev.stream);
+    conn.send({ t:'rec_off' });
+  } else if (d.t === 'cam_off'){
+    camClose(); devLog('カメラを止めました'); conn.send({ t:'cam_off' });
+  } else if (d.t === 'photo'){
+    const was = !!dev.stream;
+    try {
+      await camOpen();
+      const v = $('devVideo');
+      await new Promise(r => setTimeout(r, was ? 50 : 900));
+      const w = v.videoWidth || 1280, h = v.videoHeight || 720, k = Math.min(1, 1600 / Math.max(w, h));
+      const c = document.createElement('canvas'); c.width = Math.round(w*k); c.height = Math.round(h*k);
+      c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
+      const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+      conn.send({ t:'photo', data: await blob.arrayBuffer(), at: Date.now() });
+      devLog('写真を1枚撮って送りました');
+    } catch(e){ conn.send({ t:'err', msg:'写真を撮れませんでした' }); }
+    if (!was) camClose();
+  } else if (d.t === 'loc'){
+    navigator.geolocation.getCurrentPosition(p => {
+      conn.send({ t:'loc', lat:p.coords.latitude, lng:p.coords.longitude, acc:Math.round(p.coords.accuracy), at:Date.now() });
+      devLog('今いる場所を送りました');
+    }, () => conn.send({ t:'err', msg:'場所を調べられませんでした' }), { enableHighAccuracy:true, timeout:20000, maximumAge:0 });
+  }
+}
+function devStop(){
+  clearTimeout(dev.idle); dropConn();
+  if (dev.peer){ dev.peer.destroy(); dev.peer = null; }
+  if (dev.lock){ try { dev.lock.release(); } catch(e){} dev.lock = null; }
+  $('devState').textContent = '止めました。受付していません';
+  show($('devStart'), true); $('devStart').disabled = false; show($('devStop'), false); show($('devNew'), true);
+  devLog('すべて止めました');
+}
+$('devStart').addEventListener('click', devStart);
+$('devStop').addEventListener('click', devStop);
+$('devNew').addEventListener('click', () => { devCodes(true); show($('devCodes'), true); devLog('部屋番号と合言葉を作り直しました'); });
+
+/* ---------- 操作する側 ---------- */
+const rem = { peer:null, conn:null, call:null, camOn:false, url:'', rec:null, recPending:false, recWait:null, recType:'', recStart:0, recTick:null, chunks:[], clipUrl:'' };
+$('inRoom').value = store.get('rc_last_room') || '';
+
+/* ---- 録画（操作する側の携帯に保存） ---- */
+function recUi(){
+  const b = $('btnRec');
+  show(b, rem.camOn || !!rem.rec);
+  b.textContent = rem.rec ? '録画停止' : '録画開始';
+  b.disabled = rem.recPending;
+}
+function recBegin(stream){
+  rem.recPending = false; clearTimeout(rem.recWait);
+  if (typeof MediaRecorder === 'undefined'){ $('remState').textContent = 'この携帯のブラウザは録画できません'; recUi(); return; }
+  rem.recType = RC.pickType(t => MediaRecorder.isTypeSupported ? MediaRecorder.isTypeSupported(t) : false);
+  try { rem.rec = new MediaRecorder(stream, rem.recType ? { mimeType: rem.recType } : undefined); }
+  catch(e){ rem.rec = null; $('remState').textContent = '録画を始められませんでした'; recUi(); return; }
+  rem.chunks = [];
+  const rec = rem.rec;
+  rec.ondataavailable = ev => { if (ev.data && ev.data.size) rem.chunks.push(ev.data); };
+  rec.onstop = () => recFinish(rec);
+  rem.recStart = Date.now();
+  rec.start(1000);
+  clearInterval(rem.recTick);
+  rem.recTick = setInterval(() => {
+    const ms = Date.now() - rem.recStart;
+    $('remState').textContent = '● 録画中 ' + RC.mmss(ms) + '（最長10分）';
+    if (ms >= REC_MAX_MS) recStop();
+  }, 500);
+  $('remState').textContent = '● 録画中 0:00（最長10分）';
+  recUi();
+}
+function recStop(){
+  rem.recPending = false; clearTimeout(rem.recWait);
+  if (!rem.rec){ recUi(); return; }
+  clearInterval(rem.recTick); rem.recTick = null;
+  const rec = rem.rec;
+  if (rec.state !== 'inactive'){ try { rec.stop(); } catch(e){ recFinish(rec); } } else recFinish(rec);
+  if (rem.conn){ try { rem.conn.send({ t:'rec_stop' }); } catch(e){} }
+}
+function recFinish(rec){
+  if (rec._done) return; rec._done = true;
+  if (rem.rec === rec) rem.rec = null;
+  const type = (rem.recType || rec.mimeType || 'video/webm').split(';')[0];
+  const blob = new Blob(rem.chunks, { type });
+  rem.chunks = [];
+  const sec = Math.round((Date.now() - rem.recStart) / 1000);
+  if (rem.clipUrl) URL.revokeObjectURL(rem.clipUrl);
+  rem.clipUrl = URL.createObjectURL(blob);
+  $('remClip').src = rem.clipUrl;
+  const a = $('remClipSave'); a.href = rem.clipUrl; a.download = 'sumaho_' + RC.stamp(rem.recStart) + (type === 'video/mp4' ? '.mp4' : '.webm');
+  $('remClipInfo').textContent = RC.hhmm(rem.recStart) + ' から ' + sec + '秒の録画です（音あり）';
+  show($('remClipBox'), true);
+  if (rem.conn) $('remState').textContent = '録画を止めました。下の「動画を保存する」で保存できます';
+  recUi();
+}
+
+function remReset(msg){
+  recStop();
+  if (rem.call){ try { rem.call.close(); } catch(e){} rem.call = null; }
+  if (rem.peer){ rem.peer.destroy(); rem.peer = null; }
+  rem.conn = null; rem.camOn = false; recUi();
+  show($('remLogin'), true); show($('remPanel'), false);
+  $('remConnect').disabled = false;
+  $('remErr').textContent = msg || '';
+}
+function remBusy(on){ ['btnCam','btnPhoto','btnLoc'].forEach(id => { $(id).disabled = on; }); }
+function remConnect(){
+  const room = RC.norm($('inRoom').value), pass = RC.norm($('inPass').value);
+  if (room.length !== 8 || pass.length !== 6){ $('remErr').textContent = '部屋番号は8文字、合言葉は6文字です'; return; }
+  store.set('rc_last_room', room);
+  $('remConnect').disabled = true; $('remErr').textContent = 'つないでいます…';
+  rem.peer = new Peer();
+  rem.peer.on('error', e => remReset(e.type === 'peer-unavailable' ? '見られる側が受付していません' : 'つながりません（' + e.type + '）'));
+  rem.peer.on('open', () => {
+    const conn = rem.peer.connect(RC.peerId(room), { reliable:true });
+    rem.conn = conn;
+    conn.on('data', async d => {
+      if (!d || typeof d.t !== 'string') return;
+      if (d.t === 'hello'){ conn.send({ t:'auth', mac: await RC.mac(pass, String(d.nonce)) }); }
+      else if (d.t === 'ok'){ show($('remLogin'), false); show($('remPanel'), true); $('remErr').textContent = ''; $('remState').textContent = 'つながりました'; remBusy(false); }
+      else if (d.t === 'ng'){ remReset('合言葉が違います'); }
+      else if (d.t === 'busy'){ remReset('ほかの端末がつないでいるか、しばらく受け付けない状態です'); }
+      else if (d.t === 'photo'){
+        if (rem.url) URL.revokeObjectURL(rem.url);
+        rem.url = URL.createObjectURL(new Blob([d.data], { type:'image/jpeg' }));
+        const img = $('remShot'); img.src = rem.url; show(img, true);
+        const a = $('remSave'); a.href = rem.url; a.download = 'photo_' + RC.hhmm(d.at).replace(':','') + '.jpg'; show(a, true);
+        $('remState').textContent = RC.hhmm(d.at) + ' に撮った写真です'; remBusy(false);
+      }
+      else if (d.t === 'loc'){
+        const box = $('remLoc'); box.textContent = '';
+        const p = document.createElement('p'); p.className = 'state'; p.textContent = RC.hhmm(d.at) + ' の場所（誤差 約' + d.acc + 'm）';
+        const a = document.createElement('a'); a.className = 'btn pri'; a.href = RC.mapsUrl(d.lat, d.lng); a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Googleマップで開く';
+        box.append(p, a); show(box, true); remBusy(false);
+      }
+      else if (d.t === 'cam_off'){ recStop(); rem.camOn = false; show($('remVideo'), false); $('btnCam').textContent = 'カメラを見る'; recUi(); }
+      else if (d.t === 'rec_ng'){ rem.recPending = false; clearTimeout(rem.recWait); $('remState').textContent = String(d.msg || '録画できませんでした'); recUi(); }
+      else if (d.t === 'rec_off'){ if (rem.rec) recStop(); }
+      else if (d.t === 'err'){ $('remState').textContent = String(d.msg || 'うまくいきませんでした'); remBusy(false); }
+    });
+    conn.on('close', () => remReset('切れました'));
+  });
+  rem.peer.on('call', call => {
+    rem.call = call; call.answer();
+    call.on('stream', s => {
+      if (rem.call !== call) return;
+      const v = $('remVideo'); v.srcObject = s; show(v, true); try { v.play(); } catch(e){}
+      rem.camOn = true; $('btnCam').textContent = 'カメラを止める'; remBusy(false);
+      const audio = s.getAudioTracks ? s.getAudioTracks().length : 0;
+      if (rem.recPending && audio) recBegin(s);
+      else if (!rem.rec) $('remState').textContent = 'カメラの映像です';
+      recUi();
+    });
+    call.on('close', () => {
+      if (rem.call !== call) return;   // 録画のために張り直した古い呼び出しは無視
+      if (rem.recPending) return;      // 録画の準備中は、音つきの呼び出しが来るのを待つ
+      recStop();
+      show($('remVideo'), false); rem.camOn = false; $('btnCam').textContent = 'カメラを見る'; recUi();
+    });
+  });
+}
+$('remConnect').addEventListener('click', remConnect);
+$('btnCam').addEventListener('click', () => { if (!rem.conn) return; remBusy(true); if (rem.camOn) recStop(); rem.conn.send({ t: rem.camOn ? 'cam_off' : 'cam_on' }); if (rem.camOn) remBusy(false); });
+$('btnRec').addEventListener('click', () => {
+  if (!rem.conn) return;
+  if (rem.rec){ recStop(); return; }
+  if (!rem.camOn || rem.recPending) return;
+  rem.recPending = true; recUi();
+  $('remState').textContent = '録画の準備をしています…';
+  clearTimeout(rem.recWait);
+  rem.recWait = setTimeout(() => { if (rem.recPending){ rem.recPending = false; $('remState').textContent = '録画を始められませんでした。もう一度押してください'; recUi(); } }, 10000);
+  rem.conn.send({ t:'rec_start' });
+});
+$('btnPhoto').addEventListener('click', () => { if (!rem.conn) return; remBusy(true); $('remState').textContent = '撮っています…'; rem.conn.send({ t:'photo' }); });
+$('btnLoc').addEventListener('click', () => { if (!rem.conn) return; remBusy(true); $('remState').textContent = '場所を調べています…'; rem.conn.send({ t:'loc' }); });
+$('remBye').addEventListener('click', () => { if (rem.conn) rem.conn.close(); remReset(''); });
+}
+</script>
+</body>
+</html>
