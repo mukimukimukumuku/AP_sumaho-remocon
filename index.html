@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>スマホリモコン v0.1</title>
+<title>スマホリモコン v0.2</title>
 <meta name="claude:search" content="使わなくなった自分のスマホを、別のスマホやパソコンから操作する試作のページです。古いスマホ側で受付を始めると、操作側からカメラ映像を見る、写真を撮る、今いる場所を地図で見る、音つきで録画して保存する、の4つができます。古いスマホの画面には、見られている間と録画している間ずっと赤い表示が出ます。">
 <style>
 /* VOICE: 落ち着いた道具。結論のボタンが先、説明は最小
@@ -40,11 +40,14 @@ video,img.shot{width:100%;border-radius:12px;background:#000;display:block}
 .hide{display:none!important}
 .err{color:var(--rec);font-weight:700}
 a{color:var(--acc)}
+.back{min-height:44px;font-size:15px;margin:0 0 8px;text-align:left}
+.qr{background:#fff;border-radius:12px;padding:12px;margin:12px auto 4px;max-width:260px}
+.qr svg{display:block;width:100%;height:auto}
 </style>
 </head>
 <body>
 <main>
-  <h1>スマホリモコン v0.1</h1>
+  <h1>スマホリモコン v0.2</h1>
   <p class="sub">自分のスマホだけに使う試作です（録画つき）。</p>
 
   <!-- 最初の画面 -->
@@ -59,6 +62,7 @@ a{color:var(--acc)}
 
   <!-- 見られる側（古い携帯） -->
   <section id="device" class="hide">
+    <button class="sec back" id="devBack">← 最初の画面に戻る</button>
     <div id="recBanner" class="rec" role="status">● カメラを送っています</div>
     <div class="card">
       <p class="state" id="devState">まだ受付していません</p>
@@ -66,6 +70,8 @@ a{color:var(--acc)}
         <label>部屋番号</label><div class="code" id="devRoom"></div>
         <label>合言葉</label><div class="code" id="devPass"></div>
         <p class="sub">操作する側で、この2つを入れます。</p>
+        <div class="qr" id="devQr" role="img" aria-label="つなぐためのQRコード"></div>
+        <p class="sub">いつもの携帯のカメラでこのQRコードを写すと、入力なしでつなぐ画面が開きます。</p>
       </div>
       <button class="pri" id="devStart">受付を始める</button>
       <button class="stop hide" id="devStop">すべて止める</button>
@@ -77,6 +83,7 @@ a{color:var(--acc)}
 
   <!-- 操作する側 -->
   <section id="remote" class="hide">
+    <button class="sec back" id="remBack">← 最初の画面に戻る</button>
     <div class="card" id="remLogin">
       <label for="inRoom">部屋番号</label><input id="inRoom" autocomplete="off" maxlength="8" inputmode="text">
       <label for="inPass">合言葉</label><input id="inPass" autocomplete="off" maxlength="8" inputmode="text">
@@ -107,6 +114,7 @@ a{color:var(--acc)}
 </main>
 
 <script src="peerjs.min.js"></script>
+<script src="qrcode.js"></script>
 <script id="core">
 /* 画面に依存しない部分。テストでもこのまま読み込みます */
 var RC = (function(){
@@ -138,7 +146,15 @@ var RC = (function(){
   Guard.prototype.locked = function(now){ return now < this.until; };
   Guard.prototype.fail = function(now){ this.fails++; if (this.fails >= this.max){ this.until = now + this.lockMs; this.fails = 0; } };
   Guard.prototype.ok = function(){ this.fails = 0; };
-  return {randCode:randCode, norm:norm, peerId:peerId, mac:mac, same:same, mapsUrl:mapsUrl, hhmm:hhmm, stamp:stamp, mmss:mmss, pickType:pickType, Guard:Guard};
+  /* QRコードに入れるURL。合言葉は # の後ろに置くので、サーバーには送られません */
+  function joinUrl(base, room, pass){ return String(base).split('#')[0] + '#remote&r=' + norm(room) + '&p=' + norm(pass); }
+  function parseJoin(hash){
+    var m = /^#remote&r=([A-Za-z0-9]+)&p=([A-Za-z0-9]+)$/.exec(String(hash||''));
+    return m ? { room: norm(m[1]), pass: norm(m[2]) } : null;
+  }
+  var ERR = { 'network':'インターネットにつながっていません', 'peer-unavailable':'見られる側が受付していません', 'server-error':'つなぐためのサーバーにつながりません', 'socket-error':'つなぐためのサーバーにつながりません', 'socket-closed':'つなぐためのサーバーとの通信が切れました', 'browser-incompatible':'このブラウザでは使えません', 'webrtc':'直通の通信を開けませんでした', 'negotiation-failed':'直通の通信を開けませんでした', 'connection-closed':'切れました', 'disconnected':'つなぐためのサーバーから切れました' };
+  function errText(type){ return ERR[type] || 'つながりません'; }
+  return {joinUrl:joinUrl, parseJoin:parseJoin, errText:errText, randCode:randCode, norm:norm, peerId:peerId, mac:mac, same:same, mapsUrl:mapsUrl, hhmm:hhmm, stamp:stamp, mmss:mmss, pickType:pickType, Guard:Guard};
 })();
 </script>
 <script>
@@ -154,14 +170,18 @@ const REC_MAX_MS = 10 * 60 * 1000; // 録画は最長10分
 
 function route(){
   const h = location.hash;
-  show($('home'), h !== '#device' && h !== '#remote');
-  show($('device'), h === '#device');
-  show($('remote'), h === '#remote');
+  const isDev = h === '#device', isRem = h.indexOf('#remote') === 0;
+  if (!isDev && typeof dev !== 'undefined' && dev.peer) devStop();   // 見られる側の画面を離れたら、すべて止める
+  if (!isRem && typeof rem !== 'undefined' && rem.peer) remReset('');
+  show($('home'), !isDev && !isRem);
+  show($('device'), isDev);
+  show($('remote'), isRem);
+  if (isRem) autoJoin();
 }
+function goHome(){ history.replaceState(null, '', location.pathname + location.search); route(); }
 $('goDevice').addEventListener('click', () => { location.hash = 'device'; route(); });
 $('goRemote').addEventListener('click', () => { location.hash = 'remote'; route(); });
 window.addEventListener('hashchange', route);
-route();
 
 /* ---------- 見られる側 ---------- */
 const dev = { peer:null, conn:null, authed:false, nonce:'', stream:null, call:null, guard:new RC.Guard(5, 10*60*1000), idle:null, lock:null, mic:null, rec:false, recTimer:null };
@@ -175,7 +195,16 @@ function devCodes(fresh){
   let room = store.get('rc_room'), pass = store.get('rc_pass');
   if (fresh || !room || !pass){ room = RC.randCode(8); pass = RC.randCode(6); store.set('rc_room', room); store.set('rc_pass', pass); }
   $('devRoom').textContent = room; $('devPass').textContent = pass;
+  drawQr(RC.joinUrl(location.href, room, pass));
   return { room, pass };
+}
+function drawQr(url){
+  const box = $('devQr'); box.textContent = '';
+  box.dataset.url = url;
+  try {
+    const q = qrcode(0, 'M'); q.addData(url); q.make();
+    box.innerHTML = q.createSvgTag({ cellSize: 4, margin: 2, scalable: true });
+  } catch(e){ box.textContent = 'QRコードを作れませんでした'; }
 }
 function setLive(on){
   document.body.classList.toggle('live', on);
@@ -212,10 +241,11 @@ function touch(){
   dev.idle = setTimeout(() => { devLog('10分なにもなかったので切りました'); dropConn(); }, IDLE_MS);
 }
 function dropConn(){
+  clearTimeout(dev.authWait);
   camClose();
   if (dev.conn){ try { dev.conn.close(); } catch(e){} }
   dev.conn = null; dev.authed = false;
-  if (dev.peer) $('devState').textContent = '受付中（まだ誰もつないでいません）';
+  if (dev.peer && dev.peer.open) $('devState').textContent = '受付中（まだ誰もつないでいません）';
 }
 async function wake(){
   try { if (navigator.wakeLock) dev.lock = await navigator.wakeLock.request('screen'); } catch(e){}
@@ -244,26 +274,97 @@ async function devStart(){
   await new Promise(res => navigator.geolocation.getCurrentPosition(() => res(), () => { devLog('位置は許可されていません（カメラだけ使えます）'); res(); }, { timeout:15000 }));
   const { room } = devCodes(false);
   show($('devCodes'), true);
-  dev.peer = new Peer(RC.peerId(room));
-  dev.peer.on('open', () => {
+  dev.on = true;
+  devListen(room);
+}
+/* 仲介サーバーに部屋番号を登録して、申し込みを待つ */
+function devListen(room){
+  if (dev.peer){ try { dev.peer.destroy(); } catch(e){} }
+  const peer = new Peer(RC.peerId(room));
+  dev.peer = peer;
+  peer.on('open', () => {
+    if (dev.peer !== peer) return;
+    dev.retry = 0;
     $('devState').textContent = '受付中（まだ誰もつないでいません）';
     show($('devStart'), false); show($('devStop'), true); show($('devNew'), false);
     devLog('受付を始めました'); wake();
   });
-  dev.peer.on('error', e => {
-    if (e.type === 'unavailable-id') $('devState').textContent = 'この部屋番号は使われています。作り直してください';
-    else $('devState').textContent = 'つながりません（' + e.type + '）';
-    show($('devNew'), true); $('devStart').disabled = false;
+  peer.on('disconnected', () => {
+    if (dev.peer !== peer || !dev.on) return;
+    dropConn();
+    $('devState').textContent = 'インターネットにつながっていません。戻ったら自動でつなぎ直します';
+    devLog('つなぐためのサーバーから切れました');
+    devRetryLater();
   });
-  dev.peer.on('connection', conn => onConn(conn));
+  peer.on('error', e => {
+    if (dev.peer !== peer) return;
+    if (e.type === 'unavailable-id'){
+      // Wi-Fiが急に切れたあとは、古い登録がしばらく残ることがある。少し待ってやり直す
+      if (dev.on && (dev.retry || 0) < 6){ $('devState').textContent = '前の受付が残っています。少し待ってつなぎ直します'; devRetryLater(); return; }
+      $('devState').textContent = 'この部屋番号は使われています。作り直してください';
+      show($('devNew'), true); $('devStart').disabled = false; return;
+    }
+    if (e.type === 'peer-unavailable') return;   // こちらからは申し込まないので無視
+    dropConn();
+    $('devState').textContent = RC.errText(e.type) + '。戻ったら自動でつなぎ直します';
+    devLog(RC.errText(e.type));
+    devRetryLater();
+  });
+  peer.on('connection', conn => onConn(conn));
+}
+function devRetryLater(){
+  clearTimeout(dev.retryTimer);
+  dev.retryTimer = setTimeout(devRetryNow, T.retry);
+}
+function devRetryNow(){
+  clearTimeout(dev.retryTimer);
+  if (!dev.on || !dev.peer) return;
+  if (navigator.onLine === false){ devRetryLater(); return; }
+  if (dev.peer.open) return;
+  dev.retry = (dev.retry || 0) + 1;
+  if (!dev.peer.destroyed && dev.peer.disconnected && dev.peer.reconnect){
+    try { dev.peer.reconnect(); devLog('つなぎ直しています'); devRetryLater(); return; } catch(e){}
+  }
+  devLog('受付をやり直しています');
+  devListen(store.get('rc_room'));
+  devRetryLater();
+}
+window.addEventListener('online', () => { if (dev.on) setTimeout(devRetryNow, 1500); });
+
+// 待ち時間（テストでは window.RC_TIMES で短くできる）
+const T = Object.assign({ open:15000, rem:20000, retry:10000 }, window.RC_TIMES || {});
+const OPEN_MS = T.open;   // 申し込みから15秒で通信が開かなければ捨てる
+function watchIce(conn, onDead){
+  const pc = conn && conn.peerConnection;
+  if (!pc || !pc.addEventListener) return;
+  let t = null;
+  pc.addEventListener('iceconnectionstatechange', () => {
+    const st = pc.iceConnectionState;
+    clearTimeout(t);
+    if (st === 'failed' || st === 'closed') onDead();
+    else if (st === 'disconnected') t = setTimeout(onDead, 8000);
+  });
 }
 function onConn(conn){
-  if (dev.conn || dev.guard.locked(Date.now())){ conn.on('open', () => { conn.send({ t:'busy' }); setTimeout(() => conn.close(), 500); }); return; }
-  dev.conn = conn; dev.authed = false;
-  dev.nonce = RC.randCode(16) + Date.now();
-  conn.on('open', () => conn.send({ t:'hello', nonce: dev.nonce }));
-  conn.on('data', d => onData(conn, d));
-  conn.on('close', () => { if (dev.conn === conn){ devLog('操作する側が切りました'); dropConn(); } });
+  devLog('操作する側から申し込みが届きました');
+  const giveUp = setTimeout(() => {
+    if (conn.open) return;
+    devLog('通信が開かなかったので、申し込みを捨てました');
+    try { conn.close(); } catch(e){}
+  }, OPEN_MS);
+  conn.on('error', () => { clearTimeout(giveUp); if (dev.conn === conn){ devLog('通信が途切れました'); dropConn(); } });
+  conn.on('open', () => {
+    clearTimeout(giveUp);
+    // 使用中にするのは、通信が開いてから（開ききらない接続を抱えたままにしない）
+    if (dev.conn || dev.guard.locked(Date.now())){ conn.send({ t:'busy' }); setTimeout(() => conn.close(), 500); return; }
+    dev.conn = conn; dev.authed = false;
+    dev.nonce = RC.randCode(16) + Date.now();
+    conn.send({ t:'hello', nonce: dev.nonce });
+    dev.authWait = setTimeout(() => { if (dev.conn === conn && !dev.authed){ devLog('合言葉が届かなかったので切りました'); dropConn(); } }, OPEN_MS);
+    watchIce(conn, () => { if (dev.conn === conn){ devLog('操作する側との通信が切れました'); dropConn(); } });
+  });
+  conn.on('data', d => { if (dev.conn === conn) onData(conn, d); });
+  conn.on('close', () => { clearTimeout(giveUp); if (dev.conn === conn){ devLog('操作する側が切りました'); dropConn(); } });
 }
 async function onData(conn, d){
   if (!d || typeof d.t !== 'string') return;
@@ -335,6 +436,7 @@ async function onData(conn, d){
   }
 }
 function devStop(){
+  dev.on = false; clearTimeout(dev.retryTimer);
   clearTimeout(dev.idle); dropConn();
   if (dev.peer){ dev.peer.destroy(); dev.peer = null; }
   if (dev.lock){ try { dev.lock.release(); } catch(e){} dev.lock = null; }
@@ -344,6 +446,7 @@ function devStop(){
 }
 $('devStart').addEventListener('click', devStart);
 $('devStop').addEventListener('click', devStop);
+$('devBack').addEventListener('click', goHome);
 $('devNew').addEventListener('click', () => { devCodes(true); show($('devCodes'), true); devLog('部屋番号と合言葉を作り直しました'); });
 
 /* ---------- 操作する側 ---------- */
@@ -404,6 +507,7 @@ function recFinish(rec){
 }
 
 function remReset(msg){
+  clearTimeout(rem.wait);
   recStop();
   if (rem.call){ try { rem.call.close(); } catch(e){} rem.call = null; }
   if (rem.peer){ rem.peer.destroy(); rem.peer = null; }
@@ -417,16 +521,30 @@ function remConnect(){
   const room = RC.norm($('inRoom').value), pass = RC.norm($('inPass').value);
   if (room.length !== 8 || pass.length !== 6){ $('remErr').textContent = '部屋番号は8文字、合言葉は6文字です'; return; }
   store.set('rc_last_room', room);
-  $('remConnect').disabled = true; $('remErr').textContent = 'つないでいます…';
-  rem.peer = new Peer();
-  rem.peer.on('error', e => remReset(e.type === 'peer-unavailable' ? '見られる側が受付していません' : 'つながりません（' + e.type + '）'));
-  rem.peer.on('open', () => {
-    const conn = rem.peer.connect(RC.peerId(room), { reliable:true });
+  if (rem.peer) remReset('');
+  $('remConnect').disabled = true;
+  // どこまで進んだかを出す。20秒で進まなければ、止まった所を出してやめる
+  const stage = t => { rem.stage = t; $('remErr').textContent = t + '…'; };
+  stage('つなぐためのサーバーに入っています');
+  clearTimeout(rem.wait);
+  rem.ok = false;
+  const stuck = () => remReset('つながりませんでした（「' + rem.stage + '」で止まりました）。古い携帯で「すべて止める」→「受付を始める」を押してから、もう一度つないでください');
+  rem.wait = setTimeout(stuck, T.rem);
+  const peer = new Peer();
+  rem.peer = peer;
+  peer.on('error', e => { if (rem.peer === peer) remReset(RC.errText(e.type)); });
+  peer.on('disconnected', () => { if (rem.peer === peer && !rem.conn) remReset(RC.errText('disconnected')); });
+  peer.on('open', () => {
+    if (rem.peer !== peer) return;
+    stage('古い携帯に申し込んでいます');
+    const conn = peer.connect(RC.peerId(room), { reliable:true });
     rem.conn = conn;
+    conn.on('open', () => { if (rem.conn === conn) stage('合言葉を確かめています'); watchIce(conn, () => { if (rem.conn === conn) remReset('切れました'); }); });
+    conn.on('error', () => { if (rem.conn === conn) remReset('直通の通信を開けませんでした'); });
     conn.on('data', async d => {
       if (!d || typeof d.t !== 'string') return;
       if (d.t === 'hello'){ conn.send({ t:'auth', mac: await RC.mac(pass, String(d.nonce)) }); }
-      else if (d.t === 'ok'){ show($('remLogin'), false); show($('remPanel'), true); $('remErr').textContent = ''; $('remState').textContent = 'つながりました'; remBusy(false); }
+      else if (d.t === 'ok'){ rem.ok = true; clearTimeout(rem.wait); show($('remLogin'), false); show($('remPanel'), true); $('remErr').textContent = ''; $('remState').textContent = 'つながりました'; remBusy(false); }
       else if (d.t === 'ng'){ remReset('合言葉が違います'); }
       else if (d.t === 'busy'){ remReset('ほかの端末がつないでいるか、しばらく受け付けない状態です'); }
       else if (d.t === 'photo'){
@@ -447,9 +565,9 @@ function remConnect(){
       else if (d.t === 'rec_off'){ if (rem.rec) recStop(); }
       else if (d.t === 'err'){ $('remState').textContent = String(d.msg || 'うまくいきませんでした'); remBusy(false); }
     });
-    conn.on('close', () => remReset('切れました'));
+    conn.on('close', () => { if (rem.conn === conn){ if (rem.ok) remReset('切れました'); else stuck(); } });
   });
-  rem.peer.on('call', call => {
+  peer.on('call', call => {
     rem.call = call; call.answer();
     call.on('stream', s => {
       if (rem.call !== call) return;
@@ -483,6 +601,16 @@ $('btnRec').addEventListener('click', () => {
 $('btnPhoto').addEventListener('click', () => { if (!rem.conn) return; remBusy(true); $('remState').textContent = '撮っています…'; rem.conn.send({ t:'photo' }); });
 $('btnLoc').addEventListener('click', () => { if (!rem.conn) return; remBusy(true); $('remState').textContent = '場所を調べています…'; rem.conn.send({ t:'loc' }); });
 $('remBye').addEventListener('click', () => { if (rem.conn) rem.conn.close(); remReset(''); });
+$('remBack').addEventListener('click', () => { if (rem.conn) rem.conn.close(); remReset(''); goHome(); });
+/* QRコードから開いたとき：部屋番号と合言葉を入れて、そのままつなぐ */
+function autoJoin(){
+  const j = RC.parseJoin(location.hash);
+  if (!j) return;
+  history.replaceState(null, '', location.pathname + location.search + '#remote');   // 合言葉を履歴に残さない
+  $('inRoom').value = j.room; $('inPass').value = j.pass;
+  remConnect();
+}
+route();
 }
 </script>
 </body>
