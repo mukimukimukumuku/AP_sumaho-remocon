@@ -1,5 +1,5 @@
-// スマホリモコン v0.2（QR・戻る・つなぎ直し）の動作テスト（jsdom 上で、見られる側と操作する側の2画面を同時に動かす）
-// 使い方: node test-v0.2.js /path/to/index.html
+// スマホリモコン v0.3（QR・戻る・つなぎ直し・高画質の録画）の動作テスト（jsdom 上で、見られる側と操作する側の2画面を同時に動かす）
+// 使い方: node test-v0.3.js /path/to/index.html
 'use strict';
 const fs = require('fs');
 const { JSDOM, VirtualConsole } = require('jsdom');
@@ -206,7 +206,7 @@ async function login(w, room, pw){
   check('録画中もカメラの映像は出たまま', !hidden(r, 'remVideo') && txt(r, 'btnCam') === 'カメラを止める');
   click(r, 'btnRec'); await tick(60);
   const save = r.document.getElementById('remClipSave');
-  check('止めると動画と「動画を保存する」が出る', !hidden(r, 'remClipBox') && /^blob:/.test(save.href) && /^sumaho_\d{8}_\d{6}\.webm$/.test(save.download), save.download);
+  check('止めると動画と「動画を保存する」が出る', !hidden(r, 'remClipBox') && /^blob:/.test(save.href) && /^sumaho_(hq_)?\d{8}_\d{6}\.webm$/.test(save.download), save.download);
   check('止めるとマイクを閉じ、赤い帯は「カメラを送っています」に戻る', d.__mic() === 0 && txt(d, 'recBanner') === '● カメラを送っています' && d.document.body.classList.contains('live'));
   check('見られる側に録画停止の記録', /録画・録音を止めました/.test(txt(d, 'devLog')));
   check('ボタンは「録画開始」に戻る', txt(r, 'btnRec') === '録画開始');
@@ -318,6 +318,29 @@ async function login(w, room, pw){
   console.log('19. エラーは日本語');
   check('networkなどは日本語', d3.RC.errText('network') !== 'network' && /[ぁ-ん]/.test(d3.RC.errText('network')) && d3.RC.errText('peer-unavailable') !== d3.RC.errText('network'), d3.RC.errText('network'));
   check('知らない種類でも日本語', d3.RC.errText('zzz') === 'つながりません');
+
+  console.log('20. 高画質の録画（v0.3）');
+  const d5 = makeWindow('#device');
+  d5.document.getElementById('devNew').click(); await tick(5);
+  click(d5, 'devStart'); await tick(80);
+  const r5 = makeWindow('#remote');
+  await login(r5, txt(d5, 'devRoom'), txt(d5, 'devPass'));
+  click(r5, 'btnCam'); await tick(60);
+  click(r5, 'btnRec'); await tick(60);
+  const hq = d5.__recs[d5.__recs.length - 1];
+  check('古い携帯の中でも、音つきで録っている', hq && hq.state === 'recording' && hq.stream.getAudioTracks().length === 1 && hq.stream.getVideoTracks().length === 1);
+  click(r5, 'btnRec'); await tick(120);
+  const sv = r5.document.getElementById('remClipSave');
+  check('止めると古い携帯の高画質の動画が届く', /高画質の動画です/.test(txt(r5, 'remClipInfo')) && txt(r5, 'remClipSave') === '高画質の動画を保存する' && /^sumaho_hq_\d{8}_\d{6}\.webm$/.test(sv.download), txt(r5, 'remClipInfo'));
+  check('届いたことが古い携帯の記録に残る', /操作する側に届きました/.test(txt(d5, 'devLog')), txt(d5, 'devLog'));
+  check('古い携帯の画面にも保存リンクが出る', !hidden(d5, 'devClipBox') && /^sumaho_hq_/.test(d5.document.getElementById('devClipSave').download));
+  check('録画を止めるとマイクは閉じる', d5.__mic() === 0);
+  const sentLog = (txt(d5, 'devLog').match(/高画質の動画を送っています/g) || []).length;
+  click(r5, 'remBye'); await tick(60);
+  await login(makeWindow('#remote'), txt(d5, 'devRoom'), txt(d5, 'devPass'));
+  await tick(400);
+  check('届いた動画は、つなぎ直しても送り直さない', (txt(d5, 'devLog').match(/高画質の動画を送っています/g) || []).length === sentLog);
+  check('形式の選び方（mp4を先に）', d5.RC.pickHq(t => true) === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' && d5.RC.pickHq(t => /webm/.test(t)) === 'video/webm;codecs=vp8,opus' && d5.RC.ext('video/mp4') === '.mp4' && d5.RC.ext('video/webm') === '.webm' && d5.RC.mb(1048576 * 2.5) === '2.5');
 
   console.log('\n結果: 合格 ' + pass + ' / ' + (pass + fail));
   process.exit(fail ? 1 : 0);

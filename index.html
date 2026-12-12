@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>スマホリモコン v0.2</title>
+<title>スマホリモコン v0.3</title>
 <meta name="claude:search" content="使わなくなった自分のスマホを、別のスマホやパソコンから操作する試作のページです。古いスマホ側で受付を始めると、操作側からカメラ映像を見る、写真を撮る、今いる場所を地図で見る、音つきで録画して保存する、の4つができます。古いスマホの画面には、見られている間と録画している間ずっと赤い表示が出ます。">
 <style>
 /* VOICE: 落ち着いた道具。結論のボタンが先、説明は最小
@@ -47,7 +47,7 @@ a{color:var(--acc)}
 </head>
 <body>
 <main>
-  <h1>スマホリモコン v0.2</h1>
+  <h1>スマホリモコン v0.3</h1>
   <p class="sub">自分のスマホだけに使う試作です（録画つき）。</p>
 
   <!-- 最初の画面 -->
@@ -78,6 +78,11 @@ a{color:var(--acc)}
       <button class="sec hide" id="devNew">部屋番号と合言葉を作り直す</button>
     </div>
     <video id="devVideo" class="hide" muted playsinline autoplay></video>
+    <div class="card hide" id="devClipBox">
+      <p class="state" id="devClipInfo"></p>
+      <a id="devClipSave" class="btn sec" download="sumaho_hq.webm">この携帯にも保存する</a>
+      <p class="sub">このページを閉じると、ここに出ている動画は消えます。</p>
+    </div>
     <div class="card"><ol class="log" id="devLog"></ol></div>
   </section>
 
@@ -108,7 +113,7 @@ a{color:var(--acc)}
       <p class="state" id="remClipInfo"></p>
       <video id="remClip" controls playsinline></video>
       <a id="remClipSave" class="btn pri" download="sumaho.webm">動画を保存する</a>
-      <p class="sub">動画はこの携帯にだけ保存されます。古い携帯には残りません。</p>
+      <p class="sub">録画を止めると、古い携帯でカメラの画質のまま録った動画が届きます。届くまでは、送られてきた映像を録った簡易版です。</p>
     </div>
   </section>
 </main>
@@ -138,6 +143,10 @@ var RC = (function(){
   function mmss(ms){ var s=Math.max(0,Math.floor(ms/1000)); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0'); }
   /* 録画の形式：Androidのchromeはwebm、iPhoneのSafariはmp4 */
   function pickType(isOk){ var c=['video/webm;codecs=vp8,opus','video/webm','video/mp4']; for (var i=0;i<c.length;i++){ if (isOk(c[i])) return c[i]; } return ''; }
+  /* 古い携帯で録る高画質の形式。iPhoneでも開きやすいmp4を先に選ぶ */
+  function pickHq(isOk){ var c=['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,mp4a','video/mp4','video/webm;codecs=vp8,opus','video/webm']; for (var i=0;i<c.length;i++){ if (isOk(c[i])) return c[i]; } return ''; }
+  function ext(type){ return /^video\/mp4/.test(type) ? '.mp4' : '.webm'; }
+  function mb(n){ return (Math.max(0, Number(n) || 0) / 1048576).toFixed(1); }
   function hhmm(t){ var d=new Date(t); return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0'); }
   /* 合言葉の間違いが続いたら、しばらく受け付けない */
   function Guard(max, lockMs){
@@ -154,7 +163,7 @@ var RC = (function(){
   }
   var ERR = { 'network':'インターネットにつながっていません', 'peer-unavailable':'見られる側が受付していません', 'server-error':'つなぐためのサーバーにつながりません', 'socket-error':'つなぐためのサーバーにつながりません', 'socket-closed':'つなぐためのサーバーとの通信が切れました', 'browser-incompatible':'このブラウザでは使えません', 'webrtc':'直通の通信を開けませんでした', 'negotiation-failed':'直通の通信を開けませんでした', 'connection-closed':'切れました', 'disconnected':'つなぐためのサーバーから切れました' };
   function errText(type){ return ERR[type] || 'つながりません'; }
-  return {joinUrl:joinUrl, parseJoin:parseJoin, errText:errText, randCode:randCode, norm:norm, peerId:peerId, mac:mac, same:same, mapsUrl:mapsUrl, hhmm:hhmm, stamp:stamp, mmss:mmss, pickType:pickType, Guard:Guard};
+  return {pickHq:pickHq, ext:ext, mb:mb, joinUrl:joinUrl, parseJoin:parseJoin, errText:errText, randCode:randCode, norm:norm, peerId:peerId, mac:mac, same:same, mapsUrl:mapsUrl, hhmm:hhmm, stamp:stamp, mmss:mmss, pickType:pickType, Guard:Guard};
 })();
 </script>
 <script>
@@ -184,7 +193,7 @@ $('goRemote').addEventListener('click', () => { location.hash = 'remote'; route(
 window.addEventListener('hashchange', route);
 
 /* ---------- 見られる側 ---------- */
-const dev = { peer:null, conn:null, authed:false, nonce:'', stream:null, call:null, guard:new RC.Guard(5, 10*60*1000), idle:null, lock:null, mic:null, rec:false, recTimer:null };
+const dev = { peer:null, conn:null, authed:false, nonce:'', stream:null, call:null, guard:new RC.Guard(5, 10*60*1000), idle:null, lock:null, mic:null, rec:false, recTimer:null, hq:null, clip:null, clipUrl:'' };
 
 function devLog(text){
   const li = document.createElement('li');
@@ -210,16 +219,79 @@ function setLive(on){
   document.body.classList.toggle('live', on);
   $('recBanner').classList.toggle('on', on);
   $('recBanner').textContent = dev.rec ? '● 録画・録音されています' : '● カメラを送っています';
-  document.title = !on ? 'スマホリモコン v0.1' : (dev.rec ? '● 録画中 スマホリモコン' : '● 送信中 スマホリモコン');
+  document.title = !on ? 'スマホリモコン v0.3' : (dev.rec ? '● 録画中 スマホリモコン' : '● 送信中 スマホリモコン');
 }
 /* マイクは録画している間だけ開く */
 function micStop(reason){
   clearTimeout(dev.recTimer); dev.recTimer = null;
   const was = dev.rec;
+  hqStop();
   if (dev.mic){ dev.mic.getTracks().forEach(t => t.stop()); dev.mic = null; }
   dev.rec = false;
   if (was && reason) devLog(reason);
   return was;
+}
+/* 高画質の録画：古い携帯の中でカメラの画質のまま録り、止めたら操作する側へ送る */
+const CLIP_PART = 64 * 1024;
+const readBuf = b => b.arrayBuffer ? b.arrayBuffer() : new Promise((res, rej) => { const r = new FileReader(); r.onload = () => res(r.result); r.onerror = rej; r.readAsArrayBuffer(b); });
+function hqStart(stream){
+  hqStop();
+  if (typeof MediaRecorder === 'undefined'){ devLog('この携帯のブラウザは録画できないため、高画質の動画は作れません'); return; }
+  const type = RC.pickHq(t => MediaRecorder.isTypeSupported ? MediaRecorder.isTypeSupported(t) : false);
+  let rec;
+  try { rec = new MediaRecorder(stream, Object.assign({ videoBitsPerSecond: 2500000 }, type ? { mimeType: type } : {})); }
+  catch(e){ devLog('高画質の録画を始められませんでした'); return; }
+  const chunks = [], at = Date.now();
+  rec.ondataavailable = ev => { if (ev.data && ev.data.size) chunks.push(ev.data); };
+  rec.onstop = () => hqDone(chunks, type || rec.mimeType || 'video/webm', at);
+  dev.hq = rec;
+  try { rec.start(1000); } catch(e){ dev.hq = null; devLog('高画質の録画を始められませんでした'); }
+}
+function hqStop(){
+  const rec = dev.hq; dev.hq = null;
+  if (rec && rec.state !== 'inactive'){ try { rec.stop(); } catch(e){} }
+}
+function hqDone(chunks, type, at){
+  const t = String(type).split(';')[0];
+  const blob = new Blob(chunks, { type: t });
+  if (!blob.size){ devLog('高画質の動画が空でした'); return; }
+  dev.clip = { id: RC.randCode(8), blob, type: t, at, sec: Math.round((Date.now() - at) / 1000), sent: false, sending: false };
+  if (dev.clipUrl) URL.revokeObjectURL(dev.clipUrl);
+  dev.clipUrl = URL.createObjectURL(blob);
+  const a = $('devClipSave'); a.href = dev.clipUrl; a.download = 'sumaho_hq_' + RC.stamp(at) + RC.ext(t);
+  $('devClipInfo').textContent = RC.hhmm(at) + ' から ' + dev.clip.sec + '秒の高画質の動画（' + RC.mb(blob.size) + 'MB）';
+  show($('devClipBox'), true);
+  devLog('高画質の動画を作りました（' + RC.mb(blob.size) + 'MB）');
+  if (dev.conn && dev.authed) clipSend(dev.conn);
+}
+function drain(conn){
+  return new Promise(res => {
+    const chk = () => {
+      const dc = conn.dataChannel;
+      const full = (dc && dc.bufferedAmount > 1048576) || (conn.bufferSize > 8);
+      if (full && dev.conn === conn) setTimeout(chk, 50); else res();
+    };
+    chk();
+  });
+}
+async function clipSend(conn){
+  const c = dev.clip;
+  if (!c || c.sent || c.sending) return;
+  c.sending = true;
+  try {
+    conn.send({ t:'clip_begin', id:c.id, size:c.blob.size, type:c.type, at:c.at, sec:c.sec });
+    devLog('高画質の動画を送っています（' + RC.mb(c.blob.size) + 'MB）');
+    for (let off = 0, seq = 0; off < c.blob.size; off += CLIP_PART, seq++){
+      await drain(conn);
+      if (dev.conn !== conn || dev.clip !== c) throw new Error('closed');
+      const data = await readBuf(c.blob.slice(off, off + CLIP_PART));
+      conn.send({ t:'clip_part', id:c.id, seq, data });
+    }
+    conn.send({ t:'clip_end', id:c.id });
+  } catch(e){
+    devLog('高画質の動画を送り切れませんでした。次につないだときに送り直します');
+  }
+  c.sending = false;
 }
 async function camOpen(){
   if (dev.stream) return dev.stream;
@@ -374,6 +446,7 @@ async function onData(conn, d){
     if (RC.same(want, d.mac)){
       dev.guard.ok(); dev.authed = true;
       conn.send({ t:'ok' }); touch();
+      if (dev.clip && !dev.clip.sent) setTimeout(() => { if (dev.conn === conn) clipSend(conn); }, 300);
       $('devState').textContent = '操作されています（1台）';
       devLog('合言葉の合った相手がつなぎました');
     } else {
@@ -403,6 +476,7 @@ async function onData(conn, d){
     if (!dev.stream){ micStop(); conn.send({ t:'rec_ng', msg:'カメラが止まったため録画できません' }); return; }
     dev.rec = true; setLive(true);
     const both = new MediaStream([...dev.stream.getVideoTracks(), ...dev.mic.getAudioTracks()]);
+    hqStart(both);
     const old = dev.call;
     dev.call = dev.peer.call(conn.peer, both);   // 新しい呼び出しを先に張り、古いほうを閉じる
     if (old){ try { old.close(); } catch(e){} }
@@ -412,6 +486,8 @@ async function onData(conn, d){
   } else if (d.t === 'rec_stop'){
     if (micStop('録画・録音を止めました')) setLive(!!dev.stream);
     conn.send({ t:'rec_off' });
+  } else if (d.t === 'clip_ack'){
+    if (dev.clip && dev.clip.id === String(d.id)){ dev.clip.sent = true; devLog('高画質の動画が操作する側に届きました'); }
   } else if (d.t === 'cam_off'){
     camClose(); devLog('カメラを止めました'); conn.send({ t:'cam_off' });
   } else if (d.t === 'photo'){
@@ -450,7 +526,7 @@ $('devBack').addEventListener('click', goHome);
 $('devNew').addEventListener('click', () => { devCodes(true); show($('devCodes'), true); devLog('部屋番号と合言葉を作り直しました'); });
 
 /* ---------- 操作する側 ---------- */
-const rem = { peer:null, conn:null, call:null, camOn:false, url:'', rec:null, recPending:false, recWait:null, recType:'', recStart:0, recTick:null, chunks:[], clipUrl:'' };
+const rem = { peer:null, conn:null, call:null, camOn:false, url:'', rec:null, recPending:false, recWait:null, recType:'', recStart:0, recTick:null, chunks:[], clipUrl:'', clipIn:null, hqShownAt:0 };
 $('inRoom').value = store.get('rc_last_room') || '';
 
 /* ---- 録画（操作する側の携帯に保存） ---- */
@@ -492,6 +568,7 @@ function recStop(){
 function recFinish(rec){
   if (rec._done) return; rec._done = true;
   if (rem.rec === rec) rem.rec = null;
+  if (rem.clipIn || rem.hqShownAt >= rem.recStart){ rem.chunks = []; recUi(); return; }   // 高画質版が先に来ていればそちらを残す
   const type = (rem.recType || rec.mimeType || 'video/webm').split(';')[0];
   const blob = new Blob(rem.chunks, { type });
   rem.chunks = [];
@@ -500,14 +577,33 @@ function recFinish(rec){
   rem.clipUrl = URL.createObjectURL(blob);
   $('remClip').src = rem.clipUrl;
   const a = $('remClipSave'); a.href = rem.clipUrl; a.download = 'sumaho_' + RC.stamp(rem.recStart) + (type === 'video/mp4' ? '.mp4' : '.webm');
-  $('remClipInfo').textContent = RC.hhmm(rem.recStart) + ' から ' + sec + '秒の録画です（音あり）';
+  a.textContent = '簡易版を保存する';
+  $('remClipInfo').textContent = RC.hhmm(rem.recStart) + ' から ' + sec + '秒の簡易版です（送られてきた映像を録ったもの）';
   show($('remClipBox'), true);
-  if (rem.conn) $('remState').textContent = '録画を止めました。下の「動画を保存する」で保存できます';
+  if (rem.conn) $('remState').textContent = '録画を止めました。古い携帯から高画質の動画が届くのを待っています';
   recUi();
 }
 
+function clipProgress(){
+  const c = rem.clipIn; if (!c) return;
+  const pct = c.size ? Math.min(99, Math.floor(c.got * 100 / c.size)) : 0;
+  $('remClipInfo').textContent = '古い携帯から高画質の動画を受け取っています ' + pct + '%（' + RC.mb(c.got) + ' / ' + RC.mb(c.size) + 'MB）';
+  $('remState').textContent = '高画質の動画を受け取っています ' + pct + '%';
+}
+function hqShow(c){
+  const blob = new Blob(c.parts, { type: c.type });
+  rem.hqShownAt = Date.now();
+  if (rem.clipUrl) URL.revokeObjectURL(rem.clipUrl);
+  rem.clipUrl = URL.createObjectURL(blob);
+  $('remClip').src = rem.clipUrl;
+  const a = $('remClipSave'); a.href = rem.clipUrl; a.download = 'sumaho_hq_' + RC.stamp(c.at) + RC.ext(c.type); a.textContent = '高画質の動画を保存する';
+  $('remClipInfo').textContent = RC.hhmm(c.at) + ' から ' + c.sec + '秒、古い携帯で録った高画質の動画です（' + RC.mb(blob.size) + 'MB・音あり）';
+  show($('remClipBox'), true);
+  $('remState').textContent = '高画質の動画が届きました。下の「高画質の動画を保存する」で保存できます';
+}
 function remReset(msg){
   clearTimeout(rem.wait);
+  if (rem.clipIn){ rem.clipIn = null; $('remClipInfo').textContent = '高画質の動画を受け取る途中で切れました。もう一度つなぐと送り直します'; }
   recStop();
   if (rem.call){ try { rem.call.close(); } catch(e){} rem.call = null; }
   if (rem.peer){ rem.peer.destroy(); rem.peer = null; }
@@ -563,6 +659,20 @@ function remConnect(){
       else if (d.t === 'cam_off'){ recStop(); rem.camOn = false; show($('remVideo'), false); $('btnCam').textContent = 'カメラを見る'; recUi(); }
       else if (d.t === 'rec_ng'){ rem.recPending = false; clearTimeout(rem.recWait); $('remState').textContent = String(d.msg || '録画できませんでした'); recUi(); }
       else if (d.t === 'rec_off'){ if (rem.rec) recStop(); }
+      else if (d.t === 'clip_begin'){
+        rem.clipIn = { id:String(d.id), size:Number(d.size) || 0, type:/^video\/(mp4|webm)$/.test(d.type) ? d.type : 'video/webm', at:Number(d.at) || Date.now(), sec:Number(d.sec) || 0, parts:[], got:0 };
+        show($('remClipBox'), true); clipProgress();
+      }
+      else if (d.t === 'clip_part'){
+        const c = rem.clipIn;
+        if (!c || c.id !== String(d.id) || !d.data) return;
+        c.parts.push(d.data); c.got += d.data.byteLength || d.data.size || 0; clipProgress();
+      }
+      else if (d.t === 'clip_end'){
+        const c = rem.clipIn;
+        if (!c || c.id !== String(d.id)) return;
+        rem.clipIn = null; hqShow(c); conn.send({ t:'clip_ack', id:c.id });
+      }
       else if (d.t === 'err'){ $('remState').textContent = String(d.msg || 'うまくいきませんでした'); remBusy(false); }
     });
     conn.on('close', () => { if (rem.conn === conn){ if (rem.ok) remReset('切れました'); else stuck(); } });
