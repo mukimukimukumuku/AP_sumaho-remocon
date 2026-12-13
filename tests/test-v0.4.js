@@ -1,5 +1,5 @@
-// スマホリモコン v0.3（QR・戻る・つなぎ直し・高画質の録画）の動作テスト（jsdom 上で、見られる側と操作する側の2画面を同時に動かす）
-// 使い方: node test-v0.3.js /path/to/index.html
+// スマホリモコン v0.4（QR・戻る・つなぎ直し・高画質の録画・カメラのエラーを日本語で）の動作テスト（jsdom 上で、見られる側と操作する側の2画面を同時に動かす）
+// 使い方: node test-v0.4.js /path/to/index.html
 'use strict';
 const fs = require('fs');
 const { JSDOM, VirtualConsole } = require('jsdom');
@@ -71,7 +71,9 @@ function makeWindow(hash){
     url: 'https://example.test/' + hash,
     runScripts: 'dangerously', pretendToBeVisual: true, virtualConsole: vc,
     beforeParse(w){
-      w.Peer = FakePeer; w.qrcode = qrlib; w.RC_TIMES = { open: 300, rem: 600, retry: 200 };
+      w.Peer = FakePeer; w.qrcode = qrlib;
+      Object.defineProperty(w, 'isSecureContext', { value: !/insecure/.test(hash), configurable: true });
+      w.__camFail = []; w.RC_TIMES = { open: 300, rem: 600, retry: 200 };
       Object.defineProperty(w, 'crypto', { value: nodeCrypto.webcrypto, configurable: true });
       w.TextEncoder = TextEncoder;
       let camOpen = 0, micOpen = 0;
@@ -92,6 +94,7 @@ function makeWindow(hash){
       w.MediaStream = FakeStream;
       Object.defineProperty(w.navigator, 'mediaDevices', { value: { getUserMedia: async (c) => {
         if (c && c.audio && w.__denyMic) throw new Error('NotAllowedError');
+        if (c && c.video && w.__camFail.length){ const e = new Error('fail'); e.name = w.__camFail.shift(); throw e; }
         const t = [];
         if (c && c.video) t.push(mkTrack('video'));
         if (c && c.audio) t.push(mkTrack('audio'));
@@ -110,6 +113,8 @@ function makeWindow(hash){
         getCurrentPosition: (ok) => setTimeout(() => ok({ coords: { latitude: 34.7812345, longitude: 135.4698765, accuracy: 12.4 } }), 1)
       }, configurable: true });
       w.HTMLMediaElement.prototype.play = () => Promise.resolve();
+      Object.defineProperty(w.HTMLVideoElement.prototype, 'videoWidth', { get(){ return this.srcObject ? 1280 : 0; }, configurable: true });
+      Object.defineProperty(w.HTMLVideoElement.prototype, 'videoHeight', { get(){ return this.srcObject ? 720 : 0; }, configurable: true });
       w.HTMLCanvasElement.prototype.getContext = () => ({ drawImage(){} });
       w.HTMLCanvasElement.prototype.toBlob = cb => cb({ arrayBuffer: async () => new Uint8Array([255, 216, 255, 224]).buffer });
       let blobN = 0;
@@ -341,6 +346,36 @@ async function login(w, room, pw){
   await tick(400);
   check('届いた動画は、つなぎ直しても送り直さない', (txt(d5, 'devLog').match(/高画質の動画を送っています/g) || []).length === sentLog);
   check('形式の選び方（mp4を先に）', d5.RC.pickHq(t => true) === 'video/mp4;codecs=avc1.42E01E,mp4a.40.2' && d5.RC.pickHq(t => /webm/.test(t)) === 'video/webm;codecs=vp8,opus' && d5.RC.ext('video/mp4') === '.mp4' && d5.RC.ext('video/webm') === '.webm' && d5.RC.mb(1048576 * 2.5) === '2.5');
+
+  console.log('21. カメラが開けないとき（v0.4）');
+  const d6 = makeWindow('#device');
+  d6.document.getElementById('devNew').click(); await tick(5);
+  click(d6, 'devStart'); await tick(80);
+  const r6 = makeWindow('#remote');
+  await login(r6, txt(d6, 'devRoom'), txt(d6, 'devPass'));
+  d6.__camFail.push('NotReadableError', 'NotReadableError');
+  click(r6, 'btnCam'); await tick(60);
+  check('ほかのアプリが使っているときは、そう出る', /ほかのアプリが古い携帯のカメラを使っています/.test(txt(r6, 'remState')) && !r6.document.getElementById('btnCam').disabled, txt(r6, 'remState'));
+  check('古い携帯の記録にも理由が残る', /ほかのアプリ/.test(txt(d6, 'devLog')));
+  d6.__camFail.push('NotReadableError', 'NotReadableError');
+  click(r6, 'btnPhoto'); await tick(80);
+  check('写真のときも理由が出る', /写真を撮れませんでした。ほかのアプリ/.test(txt(r6, 'remState')), txt(r6, 'remState'));
+  const nImg = r6.document.querySelectorAll('img').length;
+  d6.__camFail.push('OverconstrainedError');
+  click(r6, 'btnPhoto'); await tick(1200);
+  check('細かい指定で開けないときは、指定なしで開き直して写真が届く', /開き直します/.test(txt(d6, 'devLog')) && /写真を1枚撮って送りました/.test(txt(d6, 'devLog').split('開き直します')[0]), txt(d6, 'devLog'));
+  d6.__camFail.push('NotAllowedError');
+  click(r6, 'btnCam'); await tick(60);
+  check('許可がないときは、許可の場所を出す', /許可されていません/.test(txt(r6, 'remState')), txt(r6, 'remState'));
+  check('許可がないときは開き直さない', d6.__camFail.length === 0 && d6.__cam() === 0);
+  Object.defineProperty(d6.document, 'visibilityState', { get: () => 'hidden', configurable: true });
+  click(r6, 'btnCam'); await tick(60);
+  check('古い携帯の画面が隠れているときは、そう出る', /画面が消えている/.test(txt(r6, 'remState')), txt(r6, 'remState'));
+  const d7 = makeWindow('#device-insecure');
+  click(d7, 'goDevice'); await tick(5);
+  click(d7, 'devStart'); await tick(80);
+  check('https でないときは、受付の前に理由を出す', /https/.test(txt(d7, 'devState')) && !d7.document.getElementById('devStart').disabled, txt(d7, 'devState'));
+  check('題名は v0.4', /v0\.4/.test(d7.document.title));
 
   console.log('\n結果: 合格 ' + pass + ' / ' + (pass + fail));
   process.exit(fail ? 1 : 0);

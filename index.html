@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>スマホリモコン v0.3</title>
+<title>スマホリモコン v0.4</title>
 <meta name="claude:search" content="使わなくなった自分のスマホを、別のスマホやパソコンから操作する試作のページです。古いスマホ側で受付を始めると、操作側からカメラ映像を見る、写真を撮る、今いる場所を地図で見る、音つきで録画して保存する、の4つができます。古いスマホの画面には、見られている間と録画している間ずっと赤い表示が出ます。">
 <style>
 /* VOICE: 落ち着いた道具。結論のボタンが先、説明は最小
@@ -47,7 +47,7 @@ a{color:var(--acc)}
 </head>
 <body>
 <main>
-  <h1>スマホリモコン v0.3</h1>
+  <h1>スマホリモコン v0.4</h1>
   <p class="sub">自分のスマホだけに使う試作です（録画つき）。</p>
 
   <!-- 最初の画面 -->
@@ -219,7 +219,7 @@ function setLive(on){
   document.body.classList.toggle('live', on);
   $('recBanner').classList.toggle('on', on);
   $('recBanner').textContent = dev.rec ? '● 録画・録音されています' : '● カメラを送っています';
-  document.title = !on ? 'スマホリモコン v0.3' : (dev.rec ? '● 録画中 スマホリモコン' : '● 送信中 スマホリモコン');
+  document.title = !on ? 'スマホリモコン v0.4' : (dev.rec ? '● 録画中 スマホリモコン' : '● 送信中 スマホリモコン');
 }
 /* マイクは録画している間だけ開く */
 function micStop(reason){
@@ -293,13 +293,41 @@ async function clipSend(conn){
   }
   c.sending = false;
 }
+/* カメラが開けない理由を、日本語で返す */
+function camErr(e){
+  const n = (e && (e.name || e.message)) || '';
+  if (/insecure/.test(n)) return 'このページが「https」で開かれていないため、カメラが使えません。古い携帯で公開ページを開き直してください';
+  if (/hidden/.test(n)) return '古い携帯の画面が消えているか、ほかのアプリが前に出ています。古い携帯でこのページを前に出してください';
+  if (/NotAllowed|Security|Permission/.test(n)) return '古い携帯でカメラが許可されていません。Chrome の設定で、このページのカメラを「許可」にしてください';
+  if (/NotReadable|TrackStart|Abort/.test(n)) return 'ほかのアプリが古い携帯のカメラを使っています。古い携帯で、カメラのアプリなどを閉じてください';
+  if (/NotFound|DevicesNotFound/.test(n)) return '古い携帯のカメラが見つかりませんでした';
+  if (/Overconstrained/.test(n)) return '古い携帯のカメラが、求めた画質に合いませんでした';
+  return 'カメラを開けませんでした（' + (n || '理由不明') + '）';
+}
+function camReady(){
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ const e = new Error('insecure'); e.name = 'insecure'; throw e; }
+}
 async function camOpen(){
   if (dev.stream) return dev.stream;
-  dev.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment', width:{ideal:1280}, height:{ideal:720} }, audio:false });
+  camReady();
+  if (document.visibilityState === 'hidden'){ const e = new Error('hidden'); e.name = 'hidden'; throw e; }
+  try {
+    dev.stream = await navigator.mediaDevices.getUserMedia({ video:{ facingMode:'environment', width:{ideal:1280}, height:{ideal:720} }, audio:false });
+  } catch(e){
+    if (/NotAllowed|Security/.test(e.name || e.message || '')) throw e;
+    devLog('細かい指定ではカメラが開けなかったので、指定なしで開き直します（' + (e.name || e.message) + '）');
+    dev.stream = await navigator.mediaDevices.getUserMedia({ video:true, audio:false });
+  }
   const v = $('devVideo'); v.srcObject = dev.stream; show(v, true);
   try { await v.play(); } catch(e){}
   setLive(true);
   return dev.stream;
+}
+/* 映像の1コマ目が来るまで待つ（最大3秒） */
+async function frameReady(v, min){
+  await new Promise(r => setTimeout(r, min));
+  const end = Date.now() + 3000;
+  while (!v.videoWidth && Date.now() < end) await new Promise(r => setTimeout(r, 100));
 }
 function camClose(){
   micStop('録画・録音を止めました');
@@ -330,6 +358,7 @@ document.addEventListener('visibilitychange', () => {
 async function devStart(){
   $('devStart').disabled = true;
   $('devState').textContent = 'カメラ・マイク・位置の許可を確かめています';
+  try { camReady(); } catch(e){ $('devState').textContent = camErr(e); $('devStart').disabled = false; return; }
   try {
     const s = await navigator.mediaDevices.getUserMedia({ video:true, audio:true });
     s.getTracks().forEach(t => t.stop());
@@ -339,7 +368,7 @@ async function devStart(){
       s.getTracks().forEach(t => t.stop());
       devLog('マイクは許可されていません（録画は使えません）');
     } catch(e2){
-      $('devState').textContent = 'カメラが許可されませんでした。ブラウザの設定でカメラを許可してください';
+      $('devState').textContent = camErr(e2);
       $('devStart').disabled = false; return;
     }
   }
@@ -464,7 +493,7 @@ async function onData(conn, d){
       if (dev.call) dev.call.close();
       dev.call = dev.peer.call(conn.peer, s);
       devLog('カメラの映像を送り始めました');
-    } catch(e){ conn.send({ t:'err', msg:'カメラを開けませんでした' }); }
+    } catch(e){ const m = camErr(e); devLog(m); conn.send({ t:'err', msg:m }); }
   } else if (d.t === 'rec_start'){
     if (!dev.stream){ conn.send({ t:'rec_ng', msg:'カメラを見ている間だけ録画できます' }); return; }
     if (dev.rec){ conn.send({ t:'rec_on' }); return; }
@@ -495,14 +524,14 @@ async function onData(conn, d){
     try {
       await camOpen();
       const v = $('devVideo');
-      await new Promise(r => setTimeout(r, was ? 50 : 900));
+      await frameReady(v, was ? 50 : 900);
       const w = v.videoWidth || 1280, h = v.videoHeight || 720, k = Math.min(1, 1600 / Math.max(w, h));
       const c = document.createElement('canvas'); c.width = Math.round(w*k); c.height = Math.round(h*k);
       c.getContext('2d').drawImage(v, 0, 0, c.width, c.height);
       const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
       conn.send({ t:'photo', data: await blob.arrayBuffer(), at: Date.now() });
       devLog('写真を1枚撮って送りました');
-    } catch(e){ conn.send({ t:'err', msg:'写真を撮れませんでした' }); }
+    } catch(e){ const m = '写真を撮れませんでした。' + camErr(e); devLog(m); conn.send({ t:'err', msg:m }); }
     if (!was) camClose();
   } else if (d.t === 'loc'){
     navigator.geolocation.getCurrentPosition(p => {
