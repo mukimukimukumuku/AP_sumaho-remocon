@@ -1,0 +1,64 @@
+name: Android アプリを組み立てる
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'screen-core.js'
+      - '.github/workflows/android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: 共通部分をアプリへ写す
+        run: cp screen-core.js android/app/src/main/assets/screen-core.js
+
+      - name: 組み立てる
+        id: build
+        continue-on-error: true
+        working-directory: android
+        run: |
+          set -o pipefail
+          gradle --no-daemon assembleDebug 2>&1 | tee ../build.log
+
+      - name: 結果を apk ブランチに置く
+        run: |
+          mkdir -p out
+          cp build.log out/build.log
+          if [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk out/sumaho-remocon-receiver.apk
+            sha256sum out/sumaho-remocon-receiver.apk > out/sumaho-remocon-receiver.apk.sha256
+            echo "ok" > out/result.txt
+          else
+            echo "failed" > out/result.txt
+          fi
+          echo "${GITHUB_SHA}" > out/source-commit.txt
+          cd out
+          git init -q
+          git checkout -q -b apk
+          git config user.name "github-actions"
+          git config user.email "github-actions@users.noreply.github.com"
+          git add -A
+          git commit -q -m "build from ${GITHUB_SHA}"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" apk
+
+      - name: 失敗なら止める
+        if: steps.build.outcome == 'failure'
+        run: exit 1

@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><title>受付</title>
+<style>html,body{margin:0;padding:0;overflow:hidden}canvas{position:absolute;left:0;top:0;width:1px;height:1px}</style>
+</head><body>
+<canvas id="cv" width="360" height="640"></canvas>
+<script src="peerjs.min.js"></script>
+<script src="screen-core.js"></script>
+<script>
+/* 古い携帯の中で、見えない小さな窓の中で動き続ける受付。操作する側からの申し込みを待ち、画面を送り、操作を受けます。 */
+const N = window.Native;
+const st = () => { try { return JSON.parse(N.status()); } catch(e){ return {}; } };
+const note = s => { try { N.note(s); } catch(e){} };
+const T = Object.assign({ open:15000, retry:10000, idle:30*60*1000 }, window.SC_TIMES || {});
+const eng = { peer:null, conn:null, call:null, authed:false, nonce:'', guard:new SC.Guard(5, 10*60*1000), fps:8, loop:null, stTimer:null, idle:null, last:0, bmp:null, keep:0 };
+const creds = JSON.parse(N.creds());
+const tailnetOnly = !!st().tailnetOnly;
+const cv = document.getElementById('cv'), cx = cv.getContext('2d');
+const stream = cv.captureStream ? cv.captureStream(15) : null;
+
+function listen(){
+  if (eng.peer){ try { eng.peer.destroy(); } catch(e){} }
+  const peer = new Peer(SC.peerId(creds.room), SC.peerOptions(tailnetOnly));
+  eng.peer = peer;
+  peer.on('open', () => { if (eng.peer === peer) note('受付中です' + (tailnetOnly ? '（Tailscale の中だけ）' : '')); });
+  peer.on('connection', c => { if (eng.peer === peer) onConn(c); });
+  peer.on('disconnected', () => { if (eng.peer !== peer) return; note('つなぐためのサーバーから切れました。つなぎ直します'); setTimeout(() => { if (eng.peer === peer && !peer.destroyed) { try { peer.reconnect(); } catch(e){ listen(); } } }, 3000); });
+  peer.on('error', e => {
+    if (eng.peer !== peer) return;
+    if (e.type === 'peer-unavailable') return;
+    note(SC.errText(e.type) + '。少し待ってつなぎ直します');
+    setTimeout(() => { if (eng.peer === peer) listen(); }, T.retry);
+  });
+}
+window.addEventListener('online', () => { if (eng.peer && (eng.peer.disconnected || eng.peer.destroyed)) listen(); });
+
+function onConn(conn){
+  const giveUp = setTimeout(() => { if (!conn.open){ try { conn.close(); } catch(e){} } }, T.open);
+  conn.on('open', async () => {
+    clearTimeout(giveUp);
+    if (eng.conn || eng.guard.locked(Date.now())){ conn.send({ t:'busy' }); setTimeout(() => conn.close(), 500); return; }
+    if (tailnetOnly){
+      const ip = await SC.remoteAddr(conn.peerConnection).catch(() => '');
+      if (!SC.isTailnet(ip)){ note('Tailscale の外からの申し込みを断りました'); conn.send({ t:'tailnet_only' }); setTimeout(() => conn.close(), 500); return; }
+    }
+    eng.conn = conn; eng.authed = false;
+    eng.nonce = SC.randCode(16) + Date.now();
+    conn.send({ t:'hello', nonce: eng.nonce });
+    setTimeout(() => { if (eng.conn === conn && !eng.authed) drop('合言葉が届かなかったので切りました'); }, T.open);
+  });
+  conn.on('data', d => { if (eng.conn === conn) onData(conn, d); });
+  conn.on('close', () => { clearTimeout(giveUp); if (eng.conn === conn) drop('操作する側が切りました'); });
+  conn.on('error', () => { if (eng.conn === conn) drop('通信が途切れました'); });
+}
+
+function drop(msg){
+  if (msg) note(msg);
+  clearTimeout(eng.loop); clearInterval(eng.stTimer); clearTimeout(eng.idle);
+  try { N.setActive(false, eng.fps); } catch(e){}
+  if (eng.call){ try { eng.call.close(); } catch(e){} eng.call = null; }
+  if (eng.conn){ try { eng.conn.close(); } catch(e){} }
+  eng.conn = null; eng.authed = false;
+}
+function touch(){ clearTimeout(eng.idle); eng.idle = setTimeout(() => drop('30分なにもなかったので切りました（受付は続けます）'), T.idle); }
+
+function sendSt(){
+  if (!eng.conn) return;
+  const s = st();
+  eng.conn.send({ t:'st', locked: !!s.locked, screenOn: s.screenOn !== false, source: s.source || 'none', projection: !!s.projection, control: !!s.control, shotOk: !!s.shotOk });
+}
+
+/* 古い携帯の画面の1コマを取ってきて、送る絵に描く */
+async function frameLoop(){
+  if (!eng.authed) return;
+  try {
+    const r = await fetch('/frame.jpg', { cache:'no-store' });
+    const seq = Number(r.headers.get('X-Frame-Seq') || 0);
+    if (r.status === 200 && seq !== eng.last){
+      eng.last = seq;
+      const b = await createImageBitmap(await r.blob());
+      if (cv.width !== b.width || cv.height !== b.height){ cv.width = b.width; cv.height = b.height; }
+      cx.drawImage(b, 0, 0);
+      if (eng.bmp) eng.bmp.close();
+      eng.bmp = b; eng.keep = Date.now();
+    } else if (eng.bmp && Date.now() - eng.keep > 1000){
+      cx.drawImage(eng.bmp, 0, 0); eng.keep = Date.now();   // 画面が止まっていても、ときどき描き直して映像を絶やさない
+    }
+  } catch(e){}
+  eng.loop = setTimeout(frameLoop, Math.round(1000 / eng.fps));
+}
+
+async function onData(conn, d){
+  if (!d || typeof d.t !== 'string') return;
+  if (!eng.authed){
+    if (d.t !== 'auth') return;
+    const want = await SC.mac(creds.pass, eng.nonce);
+    if (SC.same(want, d.mac)){
+      eng.guard.ok(); eng.authed = true;
+      const s = st();
+      conn.send({ t:'ok', device: s.device || '', sdk: s.sdk || 0, w: s.w || 0, h: s.h || 0 });
+      note('合言葉の合った相手がつなぎました');
+      N.setActive(true, eng.fps);
+      frameLoop();
+      eng.stTimer = setInterval(sendSt, 2000); sendSt();
+      if (stream){ setTimeout(() => { if (eng.conn === conn){ eng.call = eng.peer.call(conn.peer, stream); } }, 300); }
+      else conn.send({ t:'err', msg:'この携帯のブラウザ部品が古く、画面を送れません。「Android System WebView」を更新してください' });
+      touch();
+    } else {
+      eng.guard.fail(Date.now());
+      note('合言葉が違う相手を断りました');
+      conn.send({ t:'ng' }); setTimeout(() => conn.close(), 300);
+      eng.conn = null;
+    }
+    return;
+  }
+  touch();
+  let ok = true;
+  switch (d.t){
+    case 'tap': ok = N.tap(+d.x, +d.y); break;
+    case 'long': ok = N.longPress(+d.x, +d.y); break;
+    case 'swipe': ok = N.swipe(+d.x1, +d.y1, +d.x2, +d.y2, d.ms|0); break;
+    case 'key': ok = N.key(String(d.k)); break;
+    case 'text': ok = N.text(String(d.s || '')); if (!ok) conn.send({ t:'err', msg:'文字を入れる欄が選ばれていません。先に入力欄をタップしてください' }); return;
+    case 'wake': N.wake(); return;
+    case 'fps': eng.fps = Math.max(1, Math.min(15, d.v|0)); N.setActive(true, eng.fps); return;
+    case 'apps': conn.send({ t:'apps', list: JSON.parse(N.apps()) }); return;
+    case 'launch': ok = N.launch(String(d.pkg)); if (!ok) conn.send({ t:'err', msg:'アプリを開けませんでした' }); return;
+    case 'bye': drop('操作する側が切りました'); return;
+    default: return;
+  }
+  if (!ok) conn.send({ t:'err', msg: st().control ? '操作できませんでした' : '古い携帯でユーザー補助（遠隔のタップ操作）がオフです' });
+}
+
+listen();
+</script>
+</body></html>

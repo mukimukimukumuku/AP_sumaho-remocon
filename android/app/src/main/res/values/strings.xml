@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">スマホリモコン受信</string>
+    <string name="control_label">スマホリモコン受信（遠隔のタップ操作）</string>
+    <string name="control_desc">スマホリモコンの操作する側から届いたタップ・スワイプ・戻る・ホームを、この携帯で行います。合言葉の合った相手からの操作だけを行います。</string>
+</resources>

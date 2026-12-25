@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>スマホリモコン 画面操作 v0.5</title>
+<style>
+*{box-sizing:border-box}
+body{font-family:sans-serif;margin:0;background:#111;color:#eee;font-size:16px}
+.hide{display:none!important}
+#login{padding:16px;max-width:480px;margin:0 auto}
+h1{font-size:20px}
+input{font-size:22px;padding:8px;width:100%;letter-spacing:3px;text-transform:uppercase;margin:4px 0 12px;border-radius:8px;border:1px solid #555;background:#222;color:#fff}
+button{font-size:15px;padding:10px 8px;border-radius:8px;border:0;background:#2e3b4e;color:#fff}
+button.pri{background:#1565c0;width:100%;font-size:18px;padding:12px}
+.err{color:#ff8a80;min-height:1.4em}
+.sub{color:#aaa;font-size:13px}
+#panel{display:flex;flex-direction:column;height:100vh;height:100dvh}
+#bar{display:flex;gap:6px;padding:6px;flex-wrap:wrap;background:#1b1f27}
+#bar button{flex:1 1 auto;min-width:56px}
+#state{padding:4px 8px;font-size:13px;background:#000;color:#ffd54f;min-height:1.6em}
+#stage{flex:1;position:relative;background:#000;touch-action:none;overflow:hidden}
+#scr{width:100%;height:100%;object-fit:contain;touch-action:none;user-select:none;-webkit-user-select:none}
+#apps{position:absolute;inset:0;background:rgba(0,0,0,.92);overflow:auto;padding:8px}
+#apps button{display:block;width:100%;text-align:left;margin:4px 0}
+#typer{display:flex;gap:6px;padding:6px;background:#1b1f27}
+#typer input{margin:0;font-size:16px;letter-spacing:0;text-transform:none}
+</style></head><body>
+
+<section id="login">
+  <h1>スマホリモコン 画面操作 v0.5</h1>
+  <p class="sub">古い携帯の「スマホリモコン受信」アプリに出ている部屋番号と合言葉を入れます。</p>
+  <label>部屋番号（8文字）<input id="inRoom" maxlength="10" autocomplete="off"></label>
+  <label>合言葉（8文字）<input id="inPass" maxlength="10" autocomplete="off"></label>
+  <label class="sub"><input type="checkbox" id="inTail" style="width:auto"> Tailscale の中だけでつなぐ（古い携帯のアプリで⑦をオンにしたとき）</label>
+  <p class="err" id="err"></p>
+  <button class="pri" id="go">つなぐ</button>
+</section>
+
+<section id="panel" class="hide">
+  <div id="bar">
+    <button id="kBack">戻る</button><button id="kHome">ホーム</button><button id="kRecent">最近</button>
+    <button id="kApps">アプリ</button><button id="kText">文字</button><button id="kMore">その他</button>
+  </div>
+  <div id="more" class="hide" style="display:flex;gap:6px;padding:6px;flex-wrap:wrap;background:#1b1f27">
+    <button id="kNoti">通知</button><button id="kQuick">設定パネル</button><button id="kWake">画面を起こす</button>
+    <button id="kFps">なめらかさ：ふつう</button><button id="kBye">切る</button>
+  </div>
+  <div id="typer" class="hide"><input id="tx" placeholder="古い携帯の入力欄に送る文字"><button id="txGo">送る</button></div>
+  <div id="state"></div>
+  <div id="stage">
+    <video id="scr" playsinline autoplay muted></video>
+    <div id="apps" class="hide"></div>
+  </div>
+</section>
+
+<script src="peerjs.min.js"></script>
+<script src="screen-core.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const show = (el, on) => el.classList.toggle('hide', !on);
+const T = Object.assign({ wait:20000 }, window.SC_TIMES || {});
+const rem = { peer:null, conn:null, ok:false, wait:null, fps:8, down:null };
+const FPS = [[4,'省エネ'],[8,'ふつう'],[12,'なめらか']];
+const say = t => { $('state').textContent = t; };
+
+function reset(msg){
+  clearTimeout(rem.wait);
+  if (rem.peer){ try { rem.peer.destroy(); } catch(e){} }
+  rem.peer = null; rem.conn = null; rem.ok = false;
+  $('scr').srcObject = null;
+  show($('login'), true); show($('panel'), false);
+  $('go').disabled = false;
+  $('err').textContent = msg || '';
+}
+function send(o){ if (rem.conn && rem.ok) rem.conn.send(o); }
+
+function connect(){
+  const room = SC.norm($('inRoom').value), pass = SC.norm($('inPass').value);
+  if (room.length !== 8 || pass.length !== 8){ $('err').textContent = '部屋番号と合言葉は、どちらも8文字です'; return; }
+  try { localStorage.setItem('sc_room', room); localStorage.setItem('sc_tail', $('inTail').checked ? '1' : ''); } catch(e){}
+  $('go').disabled = true;
+  const stage = t => { $('err').textContent = t + '…'; rem.stage = t; };
+  stage('つなぐためのサーバーに入っています');
+  rem.wait = setTimeout(() => reset('つながりませんでした（「' + rem.stage + '」で止まりました）。古い携帯のアプリで受付がオンか、ネットにつながっているかを確かめてください'), T.wait);
+  const peer = new Peer(SC.peerOptions($('inTail').checked));
+  rem.peer = peer;
+  peer.on('error', e => { if (rem.peer === peer) reset(SC.errText(e.type)); });
+  peer.on('call', call => { if (rem.peer !== peer) return; call.answer(); call.on('stream', s => { const v = $('scr'); v.srcObject = s; v.play().catch(() => {}); say('画面が届きました。画面を指でさわると、古い携帯を操作できます'); }); });
+  peer.on('open', () => {
+    if (rem.peer !== peer) return;
+    stage('古い携帯に申し込んでいます');
+    const conn = peer.connect(SC.peerId(room), { reliable:true });
+    rem.conn = conn;
+    conn.on('open', () => { if (rem.conn === conn) stage('合言葉を確かめています'); });
+    conn.on('close', () => { if (rem.conn === conn) reset(rem.ok ? '切れました。もう一度「つなぐ」を押すと、つなぎ直せます' : 'つながりませんでした'); });
+    conn.on('error', () => { if (rem.conn === conn) reset('直通の通信を開けませんでした'); });
+    conn.on('data', async d => {
+      if (rem.conn !== conn || !d || typeof d.t !== 'string') return;
+      if (d.t === 'hello') conn.send({ t:'auth', mac: await SC.mac(pass, String(d.nonce)) });
+      else if (d.t === 'ok'){ rem.ok = true; clearTimeout(rem.wait); show($('login'), false); show($('panel'), true); say('つながりました（' + (d.device || '古い携帯') + '）。画面を待っています'); }
+      else if (d.t === 'ng') reset('合言葉が違います');
+      else if (d.t === 'busy') reset('ほかの端末が操作中か、合言葉の間違いが続いたため、しばらく受け付けない状態です');
+      else if (d.t === 'tailnet_only') reset('古い携帯は「Tailscale の中だけ」の設定です。この携帯で Tailscale をオンにし、「Tailscale の中だけでつなぐ」にチェックを付けてつないでください');
+      else if (d.t === 'st') showSt(d);
+      else if (d.t === 'apps') showApps(d.list || []);
+      else if (d.t === 'err') say(String(d.msg || 'うまくいきませんでした'));
+    });
+  });
+}
+
+function showSt(d){
+  let m = '';
+  if (!d.control) m = '古い携帯でユーザー補助（遠隔のタップ操作）がオフです。見るだけになります';
+  else if (!d.screenOn) m = '古い携帯の画面が消えています。「その他」→「画面を起こす」を押してください';
+  else if (d.locked) m = '古い携帯がロックされています。暗証番号のロックは遠隔からは解けません';
+  else if (d.source === 'none' && !d.projection) m = d.shotOk ? '画面を写す準備をしています' : '古い携帯で「画面の共有」が止まっています。古い携帯のアプリで③を押す必要があります';
+  if (m) say(m);
+  else if (/ロック|消えて|止まって|オフ|準備/.test($('state').textContent)) say('画面を送っています（' + (d.projection ? '画面の共有' : '予備の映し方') + '）');
+}
+
+function showApps(list){
+  const box = $('apps'); box.textContent = '';
+  const close = document.createElement('button'); close.textContent = '閉じる'; close.onclick = () => show(box, false); box.appendChild(close);
+  list.forEach(a => { const b = document.createElement('button'); b.textContent = a.name; b.onclick = () => { send({ t:'launch', pkg:a.pkg }); show(box, false); say(a.name + ' を開いています'); }; box.appendChild(b); });
+  show(box, true);
+}
+
+/* 指の動きを、古い携帯の画面での割合に直して送る */
+const scr = $('scr');
+function ratio(e){ return SC.toRatio(e.clientX, e.clientY, scr.getBoundingClientRect(), scr.videoWidth, scr.videoHeight); }
+scr.addEventListener('pointerdown', e => { e.preventDefault(); const p = ratio(e); rem.down = p ? { p, t: performance.now() } : null; try { scr.setPointerCapture(e.pointerId); } catch(x){} });
+scr.addEventListener('pointerup', e => {
+  e.preventDefault();
+  if (!rem.down) return;
+  const p = ratio(e) || rem.down.p;
+  send(SC.gesture(rem.down.p, p, performance.now() - rem.down.t));
+  rem.down = null;
+});
+scr.addEventListener('pointercancel', () => { rem.down = null; });
+scr.addEventListener('contextmenu', e => e.preventDefault());
+
+$('go').onclick = connect;
+$('kBack').onclick = () => send({ t:'key', k:'back' });
+$('kHome').onclick = () => send({ t:'key', k:'home' });
+$('kRecent').onclick = () => send({ t:'key', k:'recents' });
+$('kNoti').onclick = () => send({ t:'key', k:'notifications' });
+$('kQuick').onclick = () => send({ t:'key', k:'quick' });
+$('kWake').onclick = () => { send({ t:'wake' }); say('古い携帯の画面を起こしました'); };
+$('kApps').onclick = () => { send({ t:'apps' }); say('アプリの一覧を取り寄せています'); };
+$('kText').onclick = () => { show($('typer'), $('typer').classList.contains('hide')); $('tx').focus(); };
+$('txGo').onclick = () => { const s = $('tx').value; if (s){ send({ t:'text', s }); $('tx').value = ''; } };
+$('kMore').onclick = () => show($('more'), $('more').classList.contains('hide'));
+$('kFps').onclick = () => { const i = (FPS.findIndex(f => f[0] === rem.fps) + 1) % FPS.length; rem.fps = FPS[i][0]; $('kFps').textContent = 'なめらかさ：' + FPS[i][1]; send({ t:'fps', v: rem.fps }); };
+$('kBye').onclick = () => { send({ t:'bye' }); reset('切りました'); };
+
+(function init(){
+  try { $('inRoom').value = localStorage.getItem('sc_room') || ''; $('inTail').checked = !!localStorage.getItem('sc_tail'); } catch(e){}
+  const j = SC.parseJoin(location.hash);
+  if (j){ $('inRoom').value = j.room; $('inPass').value = j.pass; history.replaceState(null, '', location.pathname); connect(); }
+})();
+</script>
+</body></html>

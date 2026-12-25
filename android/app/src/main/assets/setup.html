@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>スマホリモコン受信</title>
+<style>
+body{font-family:sans-serif;margin:0;padding:12px;background:#f4f5f7;color:#222;font-size:16px}
+h1{font-size:20px;margin:4px 0 12px}
+.card{background:#fff;border-radius:10px;padding:12px;margin:0 0 12px;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:6px 0}
+.ok{color:#0a7d32;font-weight:700}.ng{color:#c62828;font-weight:700}
+button{font-size:16px;padding:10px 14px;border-radius:8px;border:0;background:#1565c0;color:#fff}
+button.sec{background:#e3e7ee;color:#222}
+.code{font-size:28px;letter-spacing:3px;font-weight:700;font-family:monospace}
+.sub{color:#666;font-size:13px}
+#log{white-space:pre-wrap;font-size:12px;color:#444;max-height:220px;overflow:auto}
+#qr svg{width:220px;height:220px}
+</style></head><body>
+<h1>スマホリモコン受信 v0.5</h1>
+
+<div class="card">
+  <div class="row"><b>いまの状態</b><span id="sum"></span></div>
+  <p class="sub" id="dev"></p>
+</div>
+
+<div class="card">
+  <div class="row"><span>① ユーザー補助（遠隔のタップ操作）</span><span id="s1"></span></div>
+  <button class="sec" id="b1">ユーザー補助の設定を開く</button>
+  <p class="sub">開いた一覧から「スマホリモコン受信（遠隔のタップ操作）」を探して、オンにします。</p>
+</div>
+
+<div class="card">
+  <div class="row"><span>② 受付</span><span id="s2"></span></div>
+  <button id="b2">受付を始める</button>
+</div>
+
+<div class="card">
+  <div class="row"><span>③ 画面の共有</span><span id="s3"></span></div>
+  <button id="b3">画面の共有を始める</button>
+  <p class="sub" id="n3"></p>
+</div>
+
+<div class="card">
+  <div class="row"><span>④ 画面をつけたままにする</span><span id="s4"></span></div>
+  <button class="sec" id="b4">切り替える</button>
+  <p class="sub">オンにすると、画面が消えないので自動のロックもかかりません。充電器につないだまま使ってください。</p>
+</div>
+
+<div class="card">
+  <div class="row"><span>⑤ 電池の節約から外す</span></div>
+  <button class="sec" id="b5">電池の設定を開く</button>
+  <p class="sub">一覧で「スマホリモコン受信」を「最適化しない」（または「制限なし」）にします。</p>
+</div>
+
+<div class="card">
+  <div class="row"><span>⑥ 再起動のあと、画面の共有を自動で頼み直す</span><span id="s6"></span></div>
+  <button class="sec" id="b6">切り替える</button>
+  <p class="sub">Android 9 以下で、許可の画面の「今後表示しない」にチェックを付けたときに役立ちます。</p>
+</div>
+
+<div class="card">
+  <div class="row"><span>⑦ Tailscale の中だけでつなぐ</span><span id="s7"></span></div>
+  <button class="sec" id="b7">切り替える</button>
+  <p class="sub">オンにすると、Tailscale につながった携帯からしか操作できません。両方の携帯で Tailscale をオンにしてください。</p>
+</div>
+
+<div class="card">
+  <b>部屋番号と合言葉</b>
+  <p>部屋番号 <span class="code" id="room"></span></p>
+  <p>合言葉 <span class="code" id="pass"></span></p>
+  <div id="qr"></div>
+  <p class="sub">操作する側の携帯のカメラでこの QR を写すと、操作のページが開きます。QR と合言葉は人に見せないでください。</p>
+  <button class="sec" id="renew">部屋番号と合言葉を作り直す</button>
+</div>
+
+<div class="card"><b>記録</b><div id="log"></div></div>
+
+<script src="qrcode.js"></script>
+<script src="screen-core.js"></script>
+<script>
+const N = window.Native, $ = id => document.getElementById(id);
+const mark = (on, t, f) => on ? '<span class="ok">' + t + '</span>' : '<span class="ng">' + f + '</span>';
+function showCreds(){
+  const c = JSON.parse(N.creds());
+  $('room').textContent = c.room; $('pass').textContent = c.pass;
+  try { const q = qrcode(0, 'M'); q.addData(SC.joinUrl(c.room, c.pass)); q.make(); $('qr').innerHTML = q.createSvgTag({ cellSize:4, margin:2, scalable:true }); } catch(e){ $('qr').textContent = ''; }
+}
+function refresh(){
+  const s = JSON.parse(N.status());
+  $('dev').textContent = s.device || '';
+  $('s1').innerHTML = mark(s.control, 'オン', 'オフ');
+  $('s2').innerHTML = mark(s.engine, '受付中', s.control ? '止まっています' : '①が先です');
+  $('b2').textContent = s.listening ? '受付を止める' : '受付を始める';
+  $('s3').innerHTML = s.projection ? mark(true, '共有中', '') : (s.shotOk ? mark(true, '予備の映し方で写せます', '') : mark(false, '', '止まっています'));
+  $('b3').textContent = s.projection ? '画面の共有を止める' : '画面の共有を始める';
+  $('n3').textContent = s.shotOk ? 'この携帯は Android 11 以上なので、共有を始めなくても、ユーザー補助の画面撮影で粗く写せます（1秒に1〜2コマ）。共有を始めると、なめらかになります。' : 'この携帯では、画面の共有を始めないと画面を送れません。再起動したら、もう一度ここを押します。';
+  $('s4').innerHTML = mark(s.keepAwake, 'オン', 'オフ');
+  $('s6').innerHTML = mark(s.autoProjection, 'オン', 'オフ');
+  $('s7').innerHTML = mark(s.tailnetOnly, 'オン', 'オフ');
+  const ready = s.control && s.engine && (s.projection || s.shotOk);
+  $('sum').innerHTML = ready ? (s.active ? mark(true, '操作されています', '') : mark(true, '準備できています', '')) : mark(false, '', 'まだ準備中');
+  $('log').textContent = N.log();
+}
+$('b1').onclick = () => N.openAccessibility();
+$('b2').onclick = () => { const s = JSON.parse(N.status()); N.setFlag('listening', !s.listening); setTimeout(refresh, 800); };
+$('b3').onclick = () => { const s = JSON.parse(N.status()); if (s.projection) N.stopProjection(); else N.startProjection(); setTimeout(refresh, 800); };
+$('b4').onclick = () => { const s = JSON.parse(N.status()); N.setFlag('keepAwake', !s.keepAwake); setTimeout(refresh, 300); };
+$('b5').onclick = () => N.openBattery();
+$('b6').onclick = () => { const s = JSON.parse(N.status()); N.setFlag('autoProjection', !s.autoProjection); setTimeout(refresh, 300); };
+$('b7').onclick = () => { const s = JSON.parse(N.status()); N.setFlag('tailnetOnly', !s.tailnetOnly); setTimeout(refresh, 800); };
+$('renew').onclick = () => { if (confirm('部屋番号と合言葉を作り直しますか？ 前の番号ではつながらなくなります。')){ N.renew(); showCreds(); refresh(); } };
+showCreds(); refresh(); setInterval(refresh, 2000);
+</script>
+</body></html>
